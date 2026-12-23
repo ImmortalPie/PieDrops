@@ -44,3 +44,6 @@ Run the unit test suite:
 npm test
 ```
 (Runs `node --test tests/*.test.js`.)
+
+---
+*Note: Built with AI assistance.*
