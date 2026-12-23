@@ -85,7 +85,6 @@ try {
     if ($LASTEXITCODE -ne 0) {
       throw "csc.exe failed to compile PieDrops.exe"
     }
-    Copy-Item -Path $outExe -Destination (Join-Path $distDir "PieDrops.exe") -Force
   }
 
   # Sanity check: ensure no personal data folders or secrets slipped in
@@ -101,6 +100,39 @@ try {
   Compress-Archive -Path $staging -DestinationPath $OutputZip -CompressionLevel Optimal -Force
   $zipInfo = Get-Item $OutputZip
   Write-Host ("Packaged: {0} ({1:N2} MB)" -f $zipInfo.FullName, ($zipInfo.Length / 1MB))
+
+  # Remove standalone stub from dist/ if present; dist/ should ship PieDrops-Portable.zip + PieDrops-Setup.exe
+  $staleStub = Join-Path $distDir "PieDrops.exe"
+  if (Test-Path $staleStub) {
+    Remove-Item $staleStub -Force -ErrorAction SilentlyContinue
+  }
+
+  # Compile self-contained PieDrops-Setup.exe installer embedding PieDrops-Portable.zip
+  $installerCs = Join-Path $SourceDir "scripts\installer.cs"
+  $setupExe = Join-Path $distDir "PieDrops-Setup.exe"
+  if ($csc -and (Test-Path $installerCs)) {
+    $setupArgs = @(
+      "/nologo",
+      "/target:winexe",
+      "/optimize+",
+      "/reference:System.Windows.Forms.dll",
+      "/reference:System.Drawing.dll",
+      "/reference:System.IO.Compression.dll",
+      "/reference:System.IO.Compression.FileSystem.dll",
+      "/resource:$OutputZip,PieDrops-Portable.zip",
+      "/out:$setupExe"
+    )
+    if (Test-Path $iconFile) {
+      $setupArgs += "/win32icon:$iconFile"
+    }
+    $setupArgs += $installerCs
+    & $csc @setupArgs
+    if ($LASTEXITCODE -ne 0) {
+      throw "csc.exe failed to compile PieDrops-Setup.exe"
+    }
+    $setupInfo = Get-Item $setupExe
+    Write-Host ("Packaged: {0} ({1:N2} MB)" -f $setupInfo.FullName, ($setupInfo.Length / 1MB))
+  }
 } finally {
   if (Test-Path $stagingRoot) {
     Remove-Item $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue

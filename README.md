@@ -14,8 +14,8 @@ A lightweight, zero-dependency Windows app that watches and automatically claims
   - Settings & claimed drop history are stored in `data/settings.json`.
   - Edge browser profiles & login sessions are stored in `%LOCALAPPDATA%\PieDrops\profiles` so the app folder stays small and cloud-sync safe.
 
-## Quick Start (Portable / Friend Release)
-1. Unzip the release folder anywhere on Windows 10/11.
+## Quick Start (Installer or Portable Release)
+1. **Installer:** Download and run **`PieDrops-Setup.exe`** (installs to `%LOCALAPPDATA%\Programs\PieDrops` and creates Start Menu/Desktop shortcuts), **or** unzip **`PieDrops-Portable.zip`** anywhere on Windows 10/11.
 2. Double-click **`PieDrops.exe`** (or **`Start PieDrops.bat`** / **`Start PieDrops (Silent).vbs`**).
    - Portable builds include `runtime\node.exe`, so no separate Node.js install is required.
    - If running from source without `runtime\node.exe`, **Node.js 22+** is required.
@@ -36,7 +36,7 @@ To build a clean zip with no personal `data/` or browser profiles:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
-This outputs `dist\PieDrops-Portable.zip` using a strict file allowlist, bundling `runtime\node.exe` and compiling `PieDrops.exe`.
+This outputs `dist\PieDrops-Portable.zip` and `dist\PieDrops-Setup.exe` using a strict file allowlist, bundling `runtime\node.exe` and compiling `PieDrops.exe`.
 
 ## Development & Tests
 Run the unit test suite:
