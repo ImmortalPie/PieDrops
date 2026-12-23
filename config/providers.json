@@ -1,0 +1,79 @@
+{
+  "twitch": {
+    "enabled": true,
+    "displayName": "Twitch",
+    "urls": {
+      "home": "https://www.twitch.tv/",
+      "login": "https://www.twitch.tv/login",
+      "campaigns": "https://www.twitch.tv/drops/campaigns",
+      "inventory": "https://www.twitch.tv/drops/inventory",
+      "directoryCategoryTemplate": "https://www.twitch.tv/directory/category/{slug}?filter=drops",
+      "directoryCategoryFallbackTemplate": "https://www.twitch.tv/directory/category/{slug}",
+      "searchTemplate": "https://www.twitch.tv/search?term={query}",
+      "channelTemplate": "https://www.twitch.tv/{login}"
+    },
+    "player": {
+      "preferredQuality": "160p30",
+      "muteBrowserAudio": true,
+      "keepPlayerUnmuted": true
+    },
+    "selectors": {
+      "claimButtons": [
+        "button[data-test-selector*='claim' i]",
+        "button[data-a-target*='claim' i]"
+      ],
+      "claimButtonTextRegex": "^(claim now|claim)$",
+      "matureContentButtons": [
+        "button[data-a-target='player-overlay-mature-accept']",
+        "button[data-a-target='content-classification-gate-overlay-start-watching-button']"
+      ],
+      "consentAcceptButtons": [
+        "button[data-a-target='consent-banner-accept']"
+      ],
+      "playerErrorOverlays": [
+        "[data-a-target='player-overlay-content-gate']",
+        "[data-test-selector='content-overlay-error']",
+        ".player-overlay-error"
+      ],
+      "offlineIndicators": [
+        "[data-a-target='player-overlay-offline']",
+        ".channel-status-info--offline"
+      ],
+      "directoryChannelLinks": [
+        "a[data-a-target='preview-card-image-link']",
+        "a[data-a-target='preview-card-channel-link']"
+      ]
+    },
+    "gql": {
+      "endpointSubstring": "gql.twitch.tv/gql",
+      "searchUrl": "https://gql.twitch.tv/gql"
+    }
+  },
+  "kick": {
+    "enabled": true,
+    "comingSoon": false,
+    "displayName": "Kick",
+    "urls": {
+      "home": "https://kick.com/",
+      "login": "https://kick.com/",
+      "campaigns": "https://kick.com/drops",
+      "inventory": "https://kick.com/drops/inventory",
+      "channelTemplate": "https://kick.com/{slug}"
+    },
+    "api": {
+      "campaignsUrl": "https://web.kick.com/api/v1/drops/campaigns",
+      "progressUrl": "https://web.kick.com/api/v1/drops/progress",
+      "livestreamsTemplate": "https://web.kick.com/api/v1/livestreams?category_id={categoryId}&limit=30&sort=viewer_count_desc",
+      "channelLivestreamTemplate": "https://kick.com/api/v2/channels/{slug}/livestream"
+    },
+    "player": {
+      "muteBrowserAudio": true
+    },
+    "selectors": {
+      "claimButtons": [
+        "button[data-testid*='claim' i]"
+      ],
+      "claimButtonTextRegex": "^(claim|claim reward|claim drop|claim now)$"
+    }
+  }
+}

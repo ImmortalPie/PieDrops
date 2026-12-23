@@ -1,0 +1,19 @@
+{
+  "name": "pie-drops",
+  "version": "1.0.0",
+  "description": "PieDrops — Lightweight zero-dependency Windows Twitch & Kick Drops watcher and auto-claimer using system Microsoft Edge.",
+  "main": "src/index.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ImmortalPie/PieDrops.git"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "start:no-ui": "node src/index.js --no-ui",
+    "test": "node --test tests/*.test.js",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/package-release.ps1"
+  }
+}

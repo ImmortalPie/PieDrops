@@ -1,0 +1,108 @@
+param(
+  [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
+  [string]$OutputZip = "",
+  [string]$NodeExe = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not $OutputZip) {
+  $OutputZip = Join-Path $SourceDir "dist\PieDrops-Portable.zip"
+}
+
+if (-not $NodeExe) {
+  $cmd = Get-Command node -ErrorAction SilentlyContinue
+  if ($cmd -and (Test-Path $cmd.Source)) {
+    $NodeExe = $cmd.Source
+  } elseif (Test-Path "C:\Program Files\nodejs\node.exe") {
+    $NodeExe = "C:\Program Files\nodejs\node.exe"
+  }
+}
+
+if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
+  throw "Could not locate node.exe. Pass -NodeExe <path>."
+}
+
+$distDir = Split-Path -Parent $OutputZip
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+
+$stagingRoot = Join-Path $env:TEMP ("piedrops-pkg-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$staging = Join-Path $stagingRoot "PieDrops"
+New-Item -ItemType Directory -Path $staging -Force | Out-Null
+
+try {
+  # Strict allowlist: never copy data/, .env, .git/, node_modules/, dist/, logs, or temp files
+  $allowDirs = @("assets", "src", "public")
+  foreach ($dir in $allowDirs) {
+    $srcPath = Join-Path $SourceDir $dir
+    if (-not (Test-Path $srcPath)) {
+      throw "Missing required directory: $srcPath"
+    }
+    Copy-Item -Path $srcPath -Destination (Join-Path $staging $dir) -Recurse -Force
+  }
+
+  New-Item -ItemType Directory -Path (Join-Path $staging "config") -Force | Out-Null
+  Copy-Item -Path (Join-Path $SourceDir "config\providers.json") -Destination (Join-Path $staging "config\providers.json") -Force
+
+  New-Item -ItemType Directory -Path (Join-Path $staging "scripts") -Force | Out-Null
+  Copy-Item -Path (Join-Path $SourceDir "scripts\tray.ps1") -Destination (Join-Path $staging "scripts\tray.ps1") -Force
+
+  $allowFiles = @(
+    "package.json",
+    "README.md",
+    "Start PieDrops.bat",
+    "Start PieDrops (Silent).vbs",
+    "Open Dashboard.bat"
+  )
+  foreach ($file in $allowFiles) {
+    $srcFile = Join-Path $SourceDir $file
+    if (Test-Path $srcFile) {
+      Copy-Item -Path $srcFile -Destination (Join-Path $staging $file) -Force
+    }
+  }
+
+  # Bundle official signed Node.js binary
+  $runtimeDir = Join-Path $staging "runtime"
+  New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
+  Copy-Item -Path $NodeExe -Destination (Join-Path $runtimeDir "node.exe") -Force
+
+  # Compile silent native Windows launcher (PieDrops.exe) if csc.exe is available
+  $launcherCs = Join-Path $SourceDir "scripts\launcher.cs"
+  $iconFile = Join-Path $SourceDir "assets\piedrops.ico"
+  $cscCandidates = @(
+    "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+    "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+  )
+  $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($csc -and (Test-Path $launcherCs)) {
+    $outExe = Join-Path $staging "PieDrops.exe"
+    $cscArgs = @("/nologo", "/target:winexe", "/optimize+", "/reference:System.Windows.Forms.dll", "/out:$outExe")
+    if (Test-Path $iconFile) {
+      $cscArgs += "/win32icon:$iconFile"
+    }
+    $cscArgs += $launcherCs
+    & $csc @cscArgs
+    if ($LASTEXITCODE -ne 0) {
+      throw "csc.exe failed to compile PieDrops.exe"
+    }
+    Copy-Item -Path $outExe -Destination (Join-Path $distDir "PieDrops.exe") -Force
+  }
+
+  # Sanity check: ensure no personal data folders or secrets slipped in
+  foreach ($forbidden in @("data", ".env", ".git", "node_modules", "dist")) {
+    if (Test-Path (Join-Path $staging $forbidden)) {
+      throw "Forbidden path found in staging: $forbidden"
+    }
+  }
+
+  if (Test-Path $OutputZip) {
+    Remove-Item $OutputZip -Force
+  }
+  Compress-Archive -Path $staging -DestinationPath $OutputZip -CompressionLevel Optimal -Force
+  $zipInfo = Get-Item $OutputZip
+  Write-Host ("Packaged: {0} ({1:N2} MB)" -f $zipInfo.FullName, ($zipInfo.Length / 1MB))
+} finally {
+  if (Test-Path $stagingRoot) {
+    Remove-Item $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

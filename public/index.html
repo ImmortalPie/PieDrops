@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PieDrops</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">PD</div>
+        <div>
+          <h1>PieDrops</h1>
+          <p class="subtitle">Lightweight Windows Drop Watcher &amp; Auto-Claimer</p>
+        </div>
+      </div>
+
+      <div class="provider-tabs" id="providerTabs">
+        <button class="provider-tab active" data-provider="twitch">
+          <span class="dot twitch-dot"></span> Twitch
+        </button>
+        <button class="provider-tab" data-provider="kick">
+          <span class="dot kick-dot"></span> Kick
+        </button>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="globalStatusPill" class="status-pill status-idle">Idle</span>
+        <button id="toggleRunBtn" class="btn btn-primary">Start</button>
+        <button id="refreshBtn" class="btn btn-ghost" title="Sync campaigns &amp; check inventory now">Sync Now</button>
+        <button id="settingsBtn" class="btn btn-ghost" title="Settings">Settings</button>
+      </div>
+    </header>
+
+    <div id="updateBanner" class="update-banner hidden" role="status">
+      <div class="update-banner-left">
+        <span class="update-badge">Update</span>
+        <span id="updateBannerText">A new version of PieDrops is available.</span>
+      </div>
+      <div class="btn-group">
+        <a id="downloadUpdateBtn" class="btn btn-xs btn-primary" href="#" target="_blank" rel="noopener noreferrer">Download Update</a>
+        <button type="button" id="dismissUpdateBtn" class="btn btn-xs btn-ghost" title="Dismiss">&times;</button>
+      </div>
+    </div>
+
+    <!-- Main Grid -->
+    <main class="main-grid">
+      <!-- Left Column: Account / Now Watching + Active Campaigns -->
+      <section class="col-left">
+        <!-- Account & Now Watching Card -->
+        <div class="card" id="watchCard">
+          <div class="card-header">
+            <div>
+              <h2 id="providerHeading">Twitch Status</h2>
+              <p class="muted" id="accountMeta">Checking account status...</p>
+            </div>
+            <div class="btn-group">
+              <button id="signInBtn" class="btn btn-accent hidden">Sign In to Twitch</button>
+              <button id="togglePreviewBtn" class="btn btn-ghost hidden">Show Preview</button>
+              <button id="toggleBrowserBtn" class="btn btn-ghost hidden">Show Browser</button>
+            </div>
+          </div>
+
+          <div id="alertBanner" class="alert-banner hidden"></div>
+
+          <div id="nowWatchingBody" class="now-watching-body">
+            <div class="empty-state">Initializing PieDrops...</div>
+          </div>
+
+          <div id="previewPanel" class="preview-panel hidden">
+            <div class="preview-header">
+              <span>Live Muted Stream Preview (updates every 2.5s)</span>
+              <span class="muted" id="previewTimestamp"></span>
+            </div>
+            <div class="preview-frame-wrap">
+              <img id="previewImg" alt="Live muted stream preview" />
+              <div id="previewPlaceholder" class="preview-placeholder">Loading stream preview...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Campaigns Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Active Drop Campaigns</h2>
+              <p class="muted" id="campaignsSubtitle">Sync to view live campaigns</p>
+            </div>
+            <div class="campaign-controls">
+              <div class="segmented" id="campaignFilterGroup">
+                <button class="seg-btn active" data-filter="matching">My Games</button>
+                <button class="seg-btn" data-filter="all">All Live</button>
+              </div>
+              <button
+                type="button"
+                id="toggleClaimedBtn"
+                class="btn btn-xs btn-ghost"
+                title="Show or hide already-claimed drops and completed campaigns"
+              >Hide Claimed</button>
+              <input
+                type="search"
+                id="campaignSearchInput"
+                class="input input-sm"
+                placeholder="Search games..."
+              />
+            </div>
+          </div>
+
+          <div id="campaignsList" class="campaigns-list">
+            <div class="empty-state">No campaigns loaded yet. Sign in and click Sync Now.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Priority Game List + Claimed History + Activity Log -->
+      <aside class="col-right">
+        <!-- Priority Game List -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Priority Game List</h2>
+              <p class="muted">Watched in order from top to bottom</p>
+            </div>
+          </div>
+
+          <form id="addGameForm" class="add-game-form">
+            <div class="autocomplete-wrap">
+              <input
+                type="text"
+                id="newGameInput"
+                class="input"
+                placeholder="Add game (e.g. Rust, Overwatch 2, Valorant)"
+                autocomplete="off"
+                aria-autocomplete="list"
+                aria-controls="gameSearchDropdown"
+                required
+              />
+              <div id="gameSearchDropdown" class="autocomplete-dropdown hidden" role="listbox"></div>
+            </div>
+            <button type="submit" class="btn btn-primary">Add</button>
+          </form>
+
+          <div id="priorityGamesList" class="priority-list">
+            <div class="empty-state">No games added yet. Add a game above or pick one from All Live campaigns.</div>
+          </div>
+        </div>
+
+        <!-- Claimed History -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Recently Claimed Drops <span class="muted" id="claimedCount">0</span></h2>
+            <button id="clearClaimedBtn" class="btn btn-xs btn-ghost">Clear</button>
+          </div>
+          <div id="claimedList" class="claimed-list">
+            <div class="empty-state">No drops claimed yet.</div>
+          </div>
+        </div>
+
+        <!-- Activity Log -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Activity Log</h2>
+            <button id="clearLogViewBtn" class="btn btn-xs btn-ghost">Clear View</button>
+          </div>
+          <div id="logContainer" class="log-container"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Guided Sign-In Modal -->
+  <div id="signInModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="signInBackdrop"></div>
+    <div class="modal-card">
+      <div class="card-header">
+        <h2 id="signInModalTitle">Sign In</h2>
+        <button id="closeSignInBtn" class="btn btn-xs btn-ghost">Close</button>
+      </div>
+      <form id="signInForm" class="settings-form">
+        <p class="muted" id="signInModalIntro">
+          Your normal browser just opened. Sign in there with your saved account, then hand off your session token:
+        </p>
+
+        <ol class="signin-steps">
+          <li>Open DevTools (<kbd>F12</kbd>) &rarr; <strong>Application</strong> &rarr; <strong>Cookies</strong>, and copy the <code id="signInCookieName">auth-token</code> value.</li>
+          <li>
+            Or paste this in the DevTools <strong>Console</strong> to copy it automatically:
+            <div class="snippet-row">
+              <code id="signInSnippet" class="snippet-code"></code>
+              <button type="button" id="copySnippetBtn" class="btn btn-xs btn-ghost">Copy</button>
+            </div>
+          </li>
+        </ol>
+
+        <div class="field-row">
+          <label for="signInTokenInput">Session Token</label>
+          <input
+            type="password"
+            id="signInTokenInput"
+            class="input"
+            placeholder="Paste session token here"
+            autocomplete="off"
+            required
+          />
+        </div>
+
+        <div id="signInError" class="alert-banner hidden"></div>
+
+        <div class="modal-footer">
+          <button type="button" id="signInEmbeddedBtn" class="btn btn-ghost">Or sign in inside the app window</button>
+          <div class="btn-group">
+            <button type="button" id="cancelSignInBtn" class="btn btn-ghost">Cancel</button>
+            <button type="submit" id="submitSignInTokenBtn" class="btn btn-primary">Connect Account</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="settingsBackdrop"></div>
+    <div class="modal-card">
+      <div class="card-header">
+        <h2>Settings</h2>
+        <button id="closeSettingsBtn" class="btn btn-xs btn-ghost">Close</button>
+      </div>
+      <form id="settingsForm" class="settings-form">
+        <label class="toggle-row">
+          <span>
+            <strong>Auto-claim completed drops</strong>
+            <small>Automatically click Claim on the Drops inventory page at 100%</small>
+          </span>
+          <input type="checkbox" id="setAutoClaim" />
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Start with Windows</strong>
+            <small>Launch PieDrops automatically when you sign in to Windows</small>
+          </span>
+          <input type="checkbox" id="setStartWithWindows" />
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Start in system tray only (on Windows startup)</strong>
+            <small>Keep the dashboard hidden on boot and run silently in the tray</small>
+          </span>
+          <input type="checkbox" id="setStartMinimizedToTray" />
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Start watching automatically on launch</strong>
+            <small>Resume monitoring priority games as soon as PieDrops opens</small>
+          </span>
+          <input type="checkbox" id="setAutoStart" />
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Only watch campaigns with linked game account</strong>
+            <small>Skip drops if your Twitch account is not linked to the game publisher yet</small>
+          </span>
+          <input type="checkbox" id="setOnlyLinked" />
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Show stream preview by default</strong>
+            <small>Keep unchecked for lowest CPU usage</small>
+          </span>
+          <input type="checkbox" id="setPreviewDefault" />
+        </label>
+
+        <div class="field-row">
+          <label for="setCheckInterval">Inventory check interval (seconds)</label>
+          <input type="number" id="setCheckInterval" class="input input-sm" min="60" max="1800" />
+        </div>
+
+        <div class="field-row">
+          <label for="setIdleInterval">Idle re-check interval (seconds)</label>
+          <input type="number" id="setIdleInterval" class="input input-sm" min="120" max="3600" />
+        </div>
+
+        <div class="field-row">
+          <label for="setQuality">Preferred stream quality</label>
+          <select id="setQuality" class="input input-sm">
+            <option value="160p30">160p (Lowest bandwidth — Recommended)</option>
+            <option value="360p30">360p</option>
+            <option value="480p30">480p</option>
+          </select>
+        </div>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Check for updates on startup</strong>
+            <small>Check GitHub Releases in the background when PieDrops starts</small>
+          </span>
+          <input type="checkbox" id="setCheckUpdatesOnStart" />
+        </label>
+
+        <div class="update-row">
+          <div>
+            <strong>Version <span id="appVersionText">v1.0.0</span></strong>
+            <div id="updateCheckStatus" class="update-status muted"></div>
+          </div>
+          <button type="button" id="checkUpdatesBtn" class="btn btn-sm btn-ghost">Check for Updates</button>
+        </div>
+
+        <div class="config-note">
+          <strong>Self-healable selectors:</strong> Twitch/Kick URLs and selectors live in
+          <code id="providersConfigPath">config/providers.json</code> so site updates can be fixed without rewriting code.
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="quitAppBtn" class="btn btn-danger">Quit PieDrops</button>
+          <div class="btn-group">
+            <button type="button" id="cancelSettingsBtn" class="btn btn-ghost">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

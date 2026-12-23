@@ -1,0 +1,11 @@
+data/
+dist/
+runtime/
+*.tmp
+*.log
+.env
+node_modules/
+Thumbs.db
+.DS_Store
+Drops Miner.exe
+PieDrops.exe
