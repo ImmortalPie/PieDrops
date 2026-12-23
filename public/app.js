@@ -793,15 +793,18 @@ function bindEvents() {
 
   els.signInBtn.addEventListener('click', async () => {
     const providerId = state.selectedProvider;
+    els.signInBtn.disabled = true;
     try {
       await api(`/api/providers/${encodeURIComponent(providerId)}/login`, {
         method: 'POST',
-        body: JSON.stringify({ mode: 'external' }),
+        body: JSON.stringify({ mode: 'embedded' }),
       });
     } catch {
-      // Even if opening default browser fails, still show guided modal with fallback
+      // Fallback to guided token modal only if embedded browser launch fails
+      openSignInModal(providerId);
+    } finally {
+      els.signInBtn.disabled = false;
     }
-    openSignInModal(providerId);
   });
 
   els.closeSignInBtn.addEventListener('click', closeSignInModal);
