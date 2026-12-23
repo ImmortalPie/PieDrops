@@ -1,6 +1,6 @@
 {
   "name": "pie-drops",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "PieDrops — Lightweight zero-dependency Windows Twitch & Kick Drops watcher and auto-claimer using system Microsoft Edge.",
   "main": "src/index.js",
   "repository": {
