@@ -4,6 +4,15 @@ A lightweight, zero-dependency Windows app that watches and automatically claims
 
 ## Features
 - **Twitch & Kick in parallel:** Automatically discovers active drop campaigns, watches eligible streams for your prioritized games, and claims completed drops at 100%.
+
+## Screenshots
+| Twitch Dashboard | Kick Dashboard |
+| --- | --- |
+| ![Twitch Dashboard](docs/screenshots/twitch-dashboard.jpg) | ![Kick Dashboard](docs/screenshots/kick-dashboard.jpg) |
+
+| Active Campaigns & Activity Log | Settings & Update Checker |
+| --- | --- |
+| ![Active Campaigns and Activity Log](docs/screenshots/campaigns-and-logs.jpg) | ![Settings Modal](docs/screenshots/settings.jpg) |
 - **Resilient & low-overhead:**
   - Uses a real local Microsoft Edge session to passively read Twitch GQL and Kick API responses (no hardcoded Twitch GQL query hashes).
   - Mutes Edge at the browser level (`--mute-audio`) while keeping in-player audio unmuted at `160p30` so watch time counts reliably without sound or codec errors.
