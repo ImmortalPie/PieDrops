@@ -7,6 +7,7 @@ const state = {
   campaignSearch: '',
   hideClaimedDrops: localStorage.getItem('dm.hideClaimedDrops') === 'true',
   dismissedUpdateVersion: null,
+  shownUpdateModalVersion: null,
   previewEnabled: false,
   previewTimer: null,
   logs: [],
@@ -65,8 +66,17 @@ const els = {
   checkUpdatesBtn: document.getElementById('checkUpdatesBtn'),
   updateBanner: document.getElementById('updateBanner'),
   updateBannerText: document.getElementById('updateBannerText'),
+  viewUpdateNotesBtn: document.getElementById('viewUpdateNotesBtn'),
   downloadUpdateBtn: document.getElementById('downloadUpdateBtn'),
   dismissUpdateBtn: document.getElementById('dismissUpdateBtn'),
+  updateModal: document.getElementById('updateModal'),
+  updateBackdrop: document.getElementById('updateBackdrop'),
+  closeUpdateModalBtn: document.getElementById('closeUpdateModalBtn'),
+  updateModalCloseBtn: document.getElementById('updateModalCloseBtn'),
+  updateModalTitle: document.getElementById('updateModalTitle'),
+  updateModalMeta: document.getElementById('updateModalMeta'),
+  updateModalNotes: document.getElementById('updateModalNotes'),
+  updateModalActionBtn: document.getElementById('updateModalActionBtn'),
   signInModal: document.getElementById('signInModal'),
   signInBackdrop: document.getElementById('signInBackdrop'),
   closeSignInBtn: document.getElementById('closeSignInBtn'),
@@ -159,6 +169,55 @@ function renderUpdateUI() {
       els.updateCheckStatus.textContent = '';
     }
   }
+
+  if (
+    u?.updateAvailable &&
+    u?.latestVersion &&
+    state.shownUpdateModalVersion !== u.latestVersion &&
+    state.dismissedUpdateVersion !== u.latestVersion
+  ) {
+    state.shownUpdateModalVersion = u.latestVersion;
+    openUpdateModal(u);
+  }
+}
+
+function openUpdateModal(updateData = null) {
+  const u = updateData || state.data?.updateStatus || {};
+  const current = u.currentVersion || state.data?.appVersion || '1.0.0';
+  const latest = u.latestVersion || null;
+
+  if (u.updateAvailable && latest) {
+    els.updateModalTitle.textContent = `Update Available — v${latest}`;
+    els.updateModalMeta.textContent = `Installed: v${current} • Latest: v${latest}`;
+  } else if (u.error && !latest) {
+    els.updateModalTitle.textContent = 'Update Check Failed';
+    els.updateModalMeta.textContent = u.error;
+  } else {
+    els.updateModalTitle.textContent = "You're Up to Date";
+    els.updateModalMeta.textContent = latest
+      ? `Installed: v${current} • Latest release: v${latest}`
+      : `Installed: v${current}`;
+  }
+
+  const notes = String(u.releaseNotes || '').trim();
+  els.updateModalNotes.textContent = notes || 'No patch notes provided for this release.';
+
+  const actionUrl = u.updateAvailable
+    ? u.downloadUrl || u.releaseUrl || ''
+    : u.releaseUrl || '';
+  if (actionUrl) {
+    els.updateModalActionBtn.href = actionUrl;
+    els.updateModalActionBtn.textContent = u.updateAvailable ? 'Download Update' : 'View on GitHub';
+    els.updateModalActionBtn.classList.remove('hidden');
+  } else {
+    els.updateModalActionBtn.classList.add('hidden');
+  }
+
+  els.updateModal.classList.remove('hidden');
+}
+
+function closeUpdateModal() {
+  els.updateModal.classList.add('hidden');
 }
 
 function renderHeader() {
@@ -956,16 +1015,31 @@ function bindEvents() {
       if (state.data) {
         state.data.updateStatus = res;
       }
+      if (res?.latestVersion) {
+        state.shownUpdateModalVersion = res.latestVersion;
+      }
       renderUpdateUI();
+      openUpdateModal(res);
     } catch (err) {
       els.updateCheckStatus.classList.remove('has-update');
       els.updateCheckStatus.classList.add('is-error');
       els.updateCheckStatus.textContent = err.message || 'Failed to check for updates.';
+      openUpdateModal({
+        currentVersion: state.data?.appVersion || '1.0.0',
+        error: err.message || 'Failed to check for updates.',
+      });
     } finally {
       els.checkUpdatesBtn.disabled = false;
       els.checkUpdatesBtn.textContent = 'Check for Updates';
     }
   });
+
+  els.viewUpdateNotesBtn.addEventListener('click', () => {
+    openUpdateModal(state.data?.updateStatus || null);
+  });
+  els.closeUpdateModalBtn.addEventListener('click', closeUpdateModal);
+  els.updateModalCloseBtn.addEventListener('click', closeUpdateModal);
+  els.updateBackdrop.addEventListener('click', closeUpdateModal);
 
   els.dismissUpdateBtn.addEventListener('click', () => {
     state.dismissedUpdateVersion = state.data?.updateStatus?.latestVersion || '__dismissed__';

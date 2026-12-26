@@ -6,7 +6,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { normalizeTimeBasedDrop, selectPriorityTargets } = require('../src/providers/twitchParser');
+const { normalizeTimeBasedDrop, selectPriorityTargets, applyClaimedBenefitsToCampaigns } = require('../src/providers/twitchParser');
+const { TwitchProvider } = require('../src/providers/twitchProvider');
 const { parseKickCampaignsPayload, selectKickPriorityTargets } = require('../src/providers/kickParser');
 const { Scheduler } = require('../src/core/scheduler');
 const { GameSearchService } = require('../src/core/gameSearch');
@@ -117,9 +118,57 @@ test('Scheduler.checkProgressStall detects 10m stall and applies 30m channel coo
       scheduler.getCooldownExclusions('twitch', 'camp-1', t0 + 31 * 60_000),
       []
     );
+
+    scheduler.addCampaignCooldown('twitch', 'camp-1', 60 * 60_000, t0);
+    assert.equal(scheduler.isCampaignOnCooldown('twitch', 'camp-1', t0 + 30 * 60_000), true);
+    assert.equal(scheduler.isCampaignOnCooldown('twitch', 'camp-1', t0 + 61 * 60_000), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('TwitchProvider.seedClaimedHistory marks old claimed drops completed beyond latest 20', () => {
+  const provider = new TwitchProvider({
+    config: { id: 'twitch', displayName: 'Twitch', enabled: true, urls: {}, player: {} },
+    logger: new Logger(),
+  });
+  provider.seedClaimedHistory([
+    {
+      id: 'twitch-benefit-old-1',
+      provider: 'twitch',
+      claimedAt: '2026-12-08T20:15:00.948Z',
+    },
+    {
+      id: 'claim-123',
+      provider: 'kick',
+      claimedAt: '2026-12-20T15:17:39.092Z',
+    },
+  ]);
+
+  const campaignMap = new Map([
+    [
+      'camp-ow',
+      {
+        id: 'camp-ow',
+        startAt: '2026-12-08T19:00:00Z',
+        drops: [
+          {
+            id: 'd1',
+            benefitIds: ['benefit-old-1'],
+            requiredMinutes: 60,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+          },
+        ],
+      },
+    ],
+  ]);
+
+  applyClaimedBenefitsToCampaigns(campaignMap, provider.claimedBenefitsMap);
+  assert.equal(campaignMap.get('camp-ow').drops[0].isClaimed, true);
+  assert.equal(campaignMap.get('camp-ow').completed, true);
 });
 
 test('GameSearchService merges local campaigns with live GQL search and falls back when offline', async () => {

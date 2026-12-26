@@ -43,6 +43,7 @@
         <span id="updateBannerText">A new version of PieDrops is available.</span>
       </div>
       <div class="btn-group">
+        <button type="button" id="viewUpdateNotesBtn" class="btn btn-xs btn-ghost">Patch Notes</button>
         <a id="downloadUpdateBtn" class="btn btn-xs btn-primary" href="#" target="_blank" rel="noopener noreferrer">Download Update</a>
         <button type="button" id="dismissUpdateBtn" class="btn btn-xs btn-ghost" title="Dismiss">&times;</button>
       </div>
@@ -327,6 +328,26 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Update / Patch Notes Modal -->
+  <div id="updateModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="updateBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="updateModalTitle">Update Available</h2>
+        <button id="closeUpdateModalBtn" class="btn btn-ghost btn-xs" type="button">&times;</button>
+      </div>
+      <div class="settings-form">
+        <p class="muted" id="updateModalMeta"></p>
+        <div class="update-notes-label">Patch Notes</div>
+        <pre id="updateModalNotes" class="update-notes-box">No patch notes provided.</pre>
+        <div class="modal-footer">
+          <button type="button" id="updateModalCloseBtn" class="btn btn-ghost">Close</button>
+          <a id="updateModalActionBtn" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">Download Update</a>
+        </div>
+      </div>
     </div>
   </div>
 

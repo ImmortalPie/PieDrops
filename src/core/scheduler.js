@@ -17,6 +17,8 @@ class Scheduler extends EventEmitter {
     this.forceFullSync = new Set();
     this.progressTrackers = new Map();
     this.channelCooldowns = new Map();
+    this.campaignStallCounts = new Map();
+    this.campaignCooldowns = new Map();
 
     for (const provider of this.providers.values()) {
       provider.on('login', () => {
@@ -97,6 +99,22 @@ class Scheduler extends EventEmitter {
       }
     }
     return excluded;
+  }
+
+  addCampaignCooldown(providerId, campaignId, durationMs = 60 * 60 * 1000, now = Date.now()) {
+    if (!providerId || !campaignId) return;
+    this.campaignCooldowns.set(`${providerId}:${campaignId}`, now + durationMs);
+  }
+
+  isCampaignOnCooldown(providerId, campaignId, now = Date.now()) {
+    const key = `${providerId}:${campaignId}`;
+    const expiresAt = this.campaignCooldowns.get(key);
+    if (!expiresAt) return false;
+    if (expiresAt <= now) {
+      this.campaignCooldowns.delete(key);
+      return false;
+    }
+    return true;
   }
 
   checkProgressStall(provider, current, now = Date.now(), stallThresholdMs = 10 * 60 * 1000) {
@@ -247,6 +265,10 @@ class Scheduler extends EventEmitter {
       const needFullDiscovery =
         forced || !currentBefore || now - lastFull >= fullCampaignIntervalMs;
 
+      if (typeof provider.seedClaimedHistory === 'function') {
+        provider.seedClaimedHistory(settings.claimedHistory);
+      }
+
       const syncResult = await provider.syncCampaignsAndClaim({
         autoClaim: settings.autoClaim,
         priorityGames: settings.priorityGames,
@@ -305,12 +327,26 @@ class Scheduler extends EventEmitter {
       // 4. Find the highest-priority candidate that currently has a healthy live channel
       const current = provider.getCurrentWatch();
       const stall = this.checkProgressStall(provider, current, Date.now());
+      if (stall.advanced && current?.campaignId) {
+        this.campaignStallCounts.delete(`${provider.id}:${current.campaignId}`);
+      }
       if (stall.stalled) {
         this.logger.warn(
           provider.id,
           `No drop progress on ${stall.channelLogin} after 10m — switching to another eligible stream`
         );
         this.addChannelCooldown(provider.id, stall.campaignId, stall.channelLogin);
+        const stallKey = `${provider.id}:${stall.campaignId}`;
+        const stallCount = (this.campaignStallCounts.get(stallKey) || 0) + 1;
+        this.campaignStallCounts.set(stallKey, stallCount);
+        if (stallCount >= 3) {
+          this.campaignStallCounts.delete(stallKey);
+          this.addCampaignCooldown(provider.id, stall.campaignId);
+          this.logger.warn(
+            provider.id,
+            `No drop progress on "${current?.campaignName || stall.campaignId}" across ${stallCount} streams — cooling down campaign for 60m to try next priority.`
+          );
+        }
       }
       let watched = false;
 
@@ -318,6 +354,9 @@ class Scheduler extends EventEmitter {
         if (!this.running) {
           await provider.stopWatching('Paused', { closeIdleWorker: true });
           return;
+        }
+        if (this.isCampaignOnCooldown(provider.id, target.campaign.id)) {
+          continue;
         }
 
         // If we are already watching this exact highest-priority campaign, check stream health

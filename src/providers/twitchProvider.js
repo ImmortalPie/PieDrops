@@ -26,6 +26,27 @@ class TwitchProvider extends BaseProvider {
     this.resolvedSlugCache = new Map();
   }
 
+  /**
+   * Seeds claimedBenefitsMap from persisted claimedHistory so drops claimed
+   * beyond Twitch's 20-item Inventory window stay marked as completed across restarts.
+   */
+  seedClaimedHistory(claimedHistory = []) {
+    if (!Array.isArray(claimedHistory)) return;
+    for (const entry of claimedHistory) {
+      if (!entry || entry.provider !== 'twitch') continue;
+      const id = String(entry.id || '');
+      if (!id.startsWith('twitch-')) continue;
+      const benefitId = id.slice('twitch-'.length).trim();
+      if (!benefitId) continue;
+      const awardedMs = entry.claimedAt ? Date.parse(entry.claimedAt) : 0;
+      if (!Number.isFinite(awardedMs) || awardedMs <= 0) continue;
+      const prev = this.claimedBenefitsMap.get(benefitId) || 0;
+      if (awardedMs > prev) {
+        this.claimedBenefitsMap.set(benefitId, awardedMs);
+      }
+    }
+  }
+
   isBrowserVisible() {
     return this.session.visible;
   }
