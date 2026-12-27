@@ -19,6 +19,7 @@ class Scheduler extends EventEmitter {
     this.channelCooldowns = new Map();
     this.campaignStallCounts = new Map();
     this.campaignCooldowns = new Map();
+    this.campaignCooldownStreaks = new Map();
 
     for (const provider of this.providers.values()) {
       provider.on('login', () => {
@@ -115,6 +116,18 @@ class Scheduler extends EventEmitter {
       return false;
     }
     return true;
+  }
+
+  getEarliestCampaignCooldownRemainingMs(providerId, campaignIds, now = Date.now()) {
+    let earliestMs = Infinity;
+    for (const id of campaignIds || []) {
+      const expiresAt = this.campaignCooldowns.get(`${providerId}:${id}`);
+      if (expiresAt && expiresAt > now) {
+        const rem = expiresAt - now;
+        if (rem < earliestMs) earliestMs = rem;
+      }
+    }
+    return Number.isFinite(earliestMs) ? earliestMs : 0;
   }
 
   checkProgressStall(provider, current, now = Date.now(), stallThresholdMs = 10 * 60 * 1000) {
@@ -328,7 +341,9 @@ class Scheduler extends EventEmitter {
       const current = provider.getCurrentWatch();
       const stall = this.checkProgressStall(provider, current, Date.now());
       if (stall.advanced && current?.campaignId) {
-        this.campaignStallCounts.delete(`${provider.id}:${current.campaignId}`);
+        const key = `${provider.id}:${current.campaignId}`;
+        this.campaignStallCounts.delete(key);
+        this.campaignCooldownStreaks.delete(key);
       }
       if (stall.stalled) {
         this.logger.warn(
@@ -341,14 +356,18 @@ class Scheduler extends EventEmitter {
         this.campaignStallCounts.set(stallKey, stallCount);
         if (stallCount >= 3) {
           this.campaignStallCounts.delete(stallKey);
-          this.addCampaignCooldown(provider.id, stall.campaignId);
+          const streak = (this.campaignCooldownStreaks.get(stallKey) || 0) + 1;
+          this.campaignCooldownStreaks.set(stallKey, streak);
+          const cooldownMinutes = Math.min(240, 60 * Math.pow(2, streak - 1));
+          this.addCampaignCooldown(provider.id, stall.campaignId, cooldownMinutes * 60 * 1000);
           this.logger.warn(
             provider.id,
-            `No drop progress on "${current?.campaignName || stall.campaignId}" across ${stallCount} streams — cooling down campaign for 60m to try next priority.`
+            `No drop progress on "${current?.campaignName || stall.campaignId}" across ${stallCount} streams — cooling down campaign for ${cooldownMinutes}m to try next priority.`
           );
         }
       }
       let watched = false;
+      let skippedByCooldown = 0;
 
       for (const target of candidates) {
         if (!this.running) {
@@ -356,20 +375,32 @@ class Scheduler extends EventEmitter {
           return;
         }
         if (this.isCampaignOnCooldown(provider.id, target.campaign.id)) {
+          skippedByCooldown += 1;
           continue;
         }
 
         // If we are already watching this exact highest-priority campaign, check stream health
+        let unhealthyReason = null;
         if (current && current.campaignId === target.campaign.id && !stall.stalled) {
           const health = await provider.checkWatchHealth(target.campaign);
           if (health.healthy) {
             watched = true;
             break;
           }
+          unhealthyReason = health.reason || 'unavailable';
           this.logger.warn(
             provider.id,
-            `Current stream (${current.channelLogin}) is ${health.reason || 'unavailable'}. Switching channels...`
+            `Current stream (${current.channelLogin}) is ${unhealthyReason}. Switching channels...`
           );
+          // Apply a short cooldown on unhealthy channels (except periodic 3h refresh) so we don't ping-pong
+          if (unhealthyReason !== 'periodic 3h memory refresh') {
+            this.addChannelCooldown(
+              provider.id,
+              target.campaign.id,
+              current.channelLogin,
+              10 * 60 * 1000
+            );
+          }
         }
 
         const cooldownLogins = this.getCooldownExclusions(provider.id, target.campaign.id);
@@ -380,7 +411,10 @@ class Scheduler extends EventEmitter {
           ])
         );
         let channel = await provider.findLiveChannel(target.campaign, excludeLogins);
-        if (!channel && excludeLogins.length > 0 && !stall.stalled) {
+        const allowFallbackToExcluded =
+          !stall.stalled &&
+          !/switched (game|category)|offline|stream ended/i.test(unhealthyReason || '');
+        if (!channel && excludeLogins.length > 0 && allowFallbackToExcluded) {
           channel = await provider.findLiveChannel(target.campaign, []);
         }
 
@@ -400,6 +434,27 @@ class Scheduler extends EventEmitter {
 
       if (!watched) {
         const names = Array.from(new Set(candidates.map((c) => c.campaign.gameName))).join(', ');
+        if (skippedByCooldown === candidates.length) {
+          const remainingMs = this.getEarliestCampaignCooldownRemainingMs(
+            provider.id,
+            candidates.map((c) => c.campaign.id)
+          );
+          const maxSleepSec = settings.idleCheckIntervalSeconds || 600;
+          nextDelaySec = Math.max(
+            60,
+            Math.min(maxSleepSec, Math.ceil(remainingMs / 1000) || maxSleepSec)
+          );
+          const sleepMin = Math.max(1, Math.round(nextDelaySec / 60));
+          await provider.stopWatching(
+            `All matching campaigns (${names}) are on stall cooldown. Retrying in ${sleepMin} min.`,
+            { closeIdleWorker: true }
+          );
+          this.logger.info(
+            provider.id,
+            `All matching campaigns (${names}) are on stall cooldown — worker sleeping for ${sleepMin} min.`
+          );
+          return;
+        }
         await provider.stopWatching(
           `Active drops found (${names}), but no live drops-enabled streams are online right now. Retrying in 3 min.`,
           { closeIdleWorker: true }

@@ -8,11 +8,51 @@ const {
   extractClaimedBacklogFromGqlPayload,
   finalizeClaimedBacklog,
   applyClaimedBenefitsToCampaigns,
+  preserveCampaignDetails,
   extractLiveChannelsFromGqlPayload,
   selectPriorityTargets,
   normalizeGameName,
   matchesGameName,
 } = require('./twitchParser');
+
+const IGNORED_STREAM_GAME_LABELS = /^stream(ing)?\s+together$/i;
+
+function detectStreamGameSwitch(gameLinks, expectedCampaign) {
+  if (!expectedCampaign?.gameName || !Array.isArray(gameLinks) || gameLinks.length === 0) {
+    return null;
+  }
+
+  const realLinks = gameLinks.filter((link) => {
+    const text = String(link?.text || '').trim();
+    if (!text) return false;
+    if (IGNORED_STREAM_GAME_LABELS.test(text)) return false;
+    return true;
+  });
+
+  if (realLinks.length === 0) return null;
+
+  const expectedSlug = expectedCampaign.gameSlug
+    ? String(expectedCampaign.gameSlug).toLowerCase()
+    : null;
+
+  const matchesExpected = realLinks.some((link) => {
+    if (matchesGameName(link.text, expectedCampaign.gameName)) return true;
+    if (expectedSlug && link.href) {
+      const m = String(link.href).match(/\/directory\/(?:category|game)\/([^/?#]+)/i);
+      if (m && decodeURIComponent(m[1]).toLowerCase() === expectedSlug) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  if (matchesExpected) return null;
+
+  const categoryLink =
+    realLinks.find((link) => /\/directory\/(?:category|game)\//i.test(String(link.href || ''))) ||
+    realLinks[0];
+  return categoryLink?.text || null;
+}
 
 class TwitchProvider extends BaseProvider {
   constructor({ config, logger }) {
@@ -283,7 +323,12 @@ class TwitchProvider extends BaseProvider {
                 : false;
 
               if (newlyAwardedByBenefit || confirmedInFreshMap) {
+                const canonicalId =
+                  Array.isArray(item.benefitIds) && item.benefitIds.length === 1
+                    ? `twitch-${item.benefitIds[0]}`
+                    : undefined;
                 claimed.push({
+                  ...(canonicalId ? { id: canonicalId } : {}),
                   dropName: item.dropName,
                   gameName: item.gameName,
                   campaignName: item.campaignName,
@@ -315,23 +360,30 @@ class TwitchProvider extends BaseProvider {
             (g) => g && g.enabled !== false && g.providers?.twitch !== false
           );
           if (enabledPriorityGames.length > 0) {
-            const matchingGameNames = Array.from(
-              new Set(
-                Array.from(freshMap.values())
-                  .filter(
-                    (c) =>
-                      c.isActive &&
-                      enabledPriorityGames.some((g) => matchesGameName(c.gameName, g.name))
-                  )
-                  .map((c) => c.gameName)
-              )
+            const matchingCampaigns = Array.from(freshMap.values()).filter(
+              (c) =>
+                c.isActive &&
+                enabledPriorityGames.some((g) => matchesGameName(c.gameName, g.name))
             );
+            const matchingGameNames = Array.from(
+              new Set(matchingCampaigns.map((c) => c.gameName))
+            );
+            const matchingCampaignIds = matchingCampaigns.map((c) => c.id);
 
             if (matchingGameNames.length > 0) {
-              await this._expandPriorityCampaignDetails(tab, matchingGameNames, freshMap);
+              await this._expandPriorityCampaignDetails(
+                tab,
+                matchingGameNames,
+                freshMap,
+                matchingCampaignIds
+              );
             }
           }
         }
+
+        // Preserve any previously-fetched DropCampaignDetails (benefitIds, allowedChannels, exact names)
+        // so a slow or transient GQL miss during full discovery never regresses a completed campaign.
+        preserveCampaignDetails(freshMap, this.campaignMap);
 
         // Cache any exact slugs discovered from GQL
         for (const c of freshMap.values()) {
@@ -386,57 +438,104 @@ class TwitchProvider extends BaseProvider {
     });
   }
 
-  async _expandPriorityCampaignDetails(tab, gameNames, freshMap) {
+  _getMissingDetailCampaignIds(freshMap, campaignIds = []) {
+    return campaignIds.filter((id) => {
+      const c = freshMap.get(id);
+      if (!c || !Array.isArray(c.drops) || c.drops.length === 0) return false;
+      return c.drops.some((d) => !Array.isArray(d.benefitIds) || d.benefitIds.length === 0);
+    });
+  }
+
+  async _waitForCampaignDetails(freshMap, campaignIds, maxWaitMs = 4500) {
+    if (!Array.isArray(campaignIds) || campaignIds.length === 0) return [];
+    const deadline = Date.now() + maxWaitMs;
+    let missing = this._getMissingDetailCampaignIds(freshMap, campaignIds);
+    while (missing.length > 0 && Date.now() < deadline) {
+      await sleep(250);
+      missing = this._getMissingDetailCampaignIds(freshMap, campaignIds);
+    }
+    return missing;
+  }
+
+  async _expandPriorityCampaignDetails(tab, gameNames, freshMap, priorityCampaignIds = []) {
     try {
       const targetNamesJson = JSON.stringify(gameNames.map((n) => n.toLowerCase()));
-      const expandedInfo = await tab.evaluate(`(async () => {
-        const targets = new Set(${targetNamesJson});
-        const clicked = [];
-        const buttons = Array.from(document.querySelectorAll('button'));
+      const clickMatchingAccordions = () =>
+        tab.evaluate(`(async () => {
+          const targets = new Set(${targetNamesJson});
+          const clicked = [];
+          const buttons = Array.from(document.querySelectorAll('button'));
 
-        for (const btn of buttons) {
-          const lines = (btn.innerText || '')
-            .split('\\n')
-            .map((l) => l.trim())
-            .filter(Boolean);
-          if (lines.length === 0) continue;
-          const heading = lines[0].toLowerCase();
-          if (!targets.has(heading)) continue;
+          for (const btn of buttons) {
+            if (!btn.isConnected) continue;
+            const lines = (btn.innerText || '')
+              .split('\\n')
+              .map((l) => l.trim())
+              .filter(Boolean);
+            if (lines.length === 0) continue;
+            const heading = lines[0].toLowerCase();
+            if (!targets.has(heading)) continue;
 
-          // Only expand if not already expanded
-          if (btn.getAttribute('aria-expanded') !== 'true') {
-            btn.scrollIntoView({ block: 'center' });
-            btn.click();
-            clicked.push(lines[0]);
-            await new Promise((r) => setTimeout(r, 900));
+            // Only expand if not already expanded
+            if (btn.getAttribute('aria-expanded') !== 'true') {
+              btn.scrollIntoView({ block: 'center' });
+              btn.click();
+              clicked.push(lines[0]);
+              await new Promise((r) => setTimeout(r, 900));
+            }
           }
+
+          // Capture any participating category directory links rendered inside expanded cards
+          const categoryLinks = Array.from(document.querySelectorAll('a[href*="/directory/category/"]'))
+            .map((a) => ({
+              href: a.getAttribute('href') || '',
+              text: (a.innerText || '').trim(),
+            }));
+
+          return { clicked, categoryLinks };
+        })()`);
+
+      let expandedInfo = await clickMatchingAccordions();
+      let allClicked = Array.isArray(expandedInfo?.clicked) ? [...expandedInfo.clicked] : [];
+      let categoryLinks = Array.isArray(expandedInfo?.categoryLinks)
+        ? [...expandedInfo.categoryLinks]
+        : [];
+
+      // Wait for all DropCampaignDetails GQL responses (and async CDP getResponseBody calls) to settle
+      let missingIds = await this._waitForCampaignDetails(freshMap, priorityCampaignIds, 4500);
+
+      // If any priority campaign still lacks details (e.g. DOM shifted/re-rendered while expanding),
+      // re-query buttons once and click any remaining collapsed matching accordions.
+      if (missingIds.length > 0) {
+        const retryInfo = await clickMatchingAccordions();
+        if (Array.isArray(retryInfo?.clicked) && retryInfo.clicked.length > 0) {
+          allClicked.push(...retryInfo.clicked);
         }
-
-        // Wait briefly for DropCampaignDetails GQL & DOM links to settle
-        if (clicked.length > 0) {
-          await new Promise((r) => setTimeout(r, 1400));
+        if (Array.isArray(retryInfo?.categoryLinks)) {
+          categoryLinks.push(...retryInfo.categoryLinks);
         }
+        missingIds = await this._waitForCampaignDetails(freshMap, priorityCampaignIds, 3500);
+      }
 
-        // Also capture any participating category directory links rendered inside expanded cards
-        const categoryLinks = Array.from(document.querySelectorAll('a[href*="/directory/category/"]'))
-          .map((a) => ({
-            href: a.getAttribute('href') || '',
-            text: (a.innerText || '').trim(),
-          }));
-
-        return { clicked, categoryLinks };
-      })()`);
-
-      if (expandedInfo?.clicked?.length) {
+      if (allClicked.length > 0) {
         this.logger.info(
           'twitch',
-          `Loaded drop details for: ${Array.from(new Set(expandedInfo.clicked)).join(', ')}.`
+          `Loaded drop details for: ${Array.from(new Set(allClicked)).join(', ')}.`
+        );
+      }
+      if (missingIds.length > 0) {
+        const missingNames = missingIds
+          .map((id) => freshMap.get(id)?.name || id)
+          .join(', ');
+        this.logger.warn(
+          'twitch',
+          `Drop details still missing after expand for ${missingIds.length} campaign(s): ${missingNames}`
         );
       }
 
       // Extract any real category slugs from expanded "participating live channel" links
-      if (Array.isArray(expandedInfo?.categoryLinks)) {
-        for (const link of expandedInfo.categoryLinks) {
+      if (categoryLinks.length > 0) {
+        for (const link of categoryLinks) {
           const m = link.href.match(/\/directory\/category\/([^/?#]+)/i);
           if (!m) continue;
           const slug = decodeURIComponent(m[1]).toLowerCase();
@@ -1027,13 +1126,19 @@ class TwitchProvider extends BaseProvider {
           return { offline: true, reason: 'video player missing' };
         }
 
-        const categoryLink = document.querySelector("a[data-a-target='stream-game-link']");
-        const currentGame = categoryLink ? (categoryLink.textContent || '').trim() : null;
+        const gameLinks = Array.from(
+          document.querySelectorAll("a[data-a-target='stream-game-link']")
+        )
+          .map((el) => ({
+            text: (el.textContent || '').trim(),
+            href: el.getAttribute('href') || '',
+          }))
+          .filter((x) => x.text);
 
         return {
           offline: false,
           url: window.location.href,
-          currentGame,
+          gameLinks,
           paused: video.paused,
           ended: video.ended,
           readyState: video.readyState,
@@ -1085,14 +1190,12 @@ class TwitchProvider extends BaseProvider {
       this.currentWatch.videoPlaying = true;
 
       // Check if streamer changed games away from our target campaign's game
-      if (
-        state.currentGame &&
-        expectedCampaign?.gameName &&
-        normalizeGameName(state.currentGame) !== normalizeGameName(expectedCampaign.gameName)
-      ) {
+      // (ignoring Twitch co-streaming labels such as "Streaming Together")
+      const switchedTo = detectStreamGameSwitch(state.gameLinks, expectedCampaign);
+      if (switchedTo) {
         return {
           healthy: false,
-          reason: `streamer switched game to "${state.currentGame}"`,
+          reason: `streamer switched game to "${switchedTo}"`,
         };
       }
 
@@ -1160,4 +1263,4 @@ class TwitchProvider extends BaseProvider {
   }
 }
 
-module.exports = { TwitchProvider };
+module.exports = { TwitchProvider, detectStreamGameSwitch };

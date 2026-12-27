@@ -230,6 +230,7 @@ class BrowserSession extends EventEmitter {
     this.visible = false;
     this.watchTab = null;
     this._activeControlTargetId = null;
+    this._closingTargetIds = new Map();
     this._controlQueue = Promise.resolve();
     this._starting = null;
   }
@@ -283,9 +284,19 @@ class BrowserSession extends EventEmitter {
     }).catch(() => {});
   }
 
+  _markTargetClosing(targetId, ttlMs = 5000) {
+    if (!targetId) return;
+    this._closingTargetIds.set(targetId, Date.now() + ttlMs);
+  }
+
   async _pruneExtraTabs(keepTargetIds = []) {
     if (!this.isRunning()) return;
     try {
+      const now = Date.now();
+      for (const [id, expiresAt] of this._closingTargetIds.entries()) {
+        if (expiresAt <= now) this._closingTargetIds.delete(id);
+      }
+
       const keep = new Set(keepTargetIds.filter(Boolean));
       if (this.watchTab?.targetId) keep.add(this.watchTab.targetId);
       if (this._activeControlTargetId) keep.add(this._activeControlTargetId);
@@ -295,7 +306,8 @@ class BrowserSession extends EventEmitter {
 
       let closed = 0;
       for (const page of pages) {
-        if (!keep.has(page.targetId)) {
+        if (!keep.has(page.targetId) && !this._closingTargetIds.has(page.targetId)) {
+          this._markTargetClosing(page.targetId);
           await this.cdp
             .send('Target.closeTarget', { targetId: page.targetId }, undefined, 4000)
             .catch(() => {});
@@ -390,6 +402,7 @@ class BrowserSession extends EventEmitter {
       } finally {
         this._activeControlTargetId = null;
         if (this.isRunning()) {
+          this._markTargetClosing(targetId);
           await this.cdp
             .send('Target.closeTarget', { targetId }, undefined, 5000)
             .catch(() => {});
@@ -424,6 +437,7 @@ class BrowserSession extends EventEmitter {
     this.watchTab = newTab;
 
     if (oldTargetId && oldTargetId !== newTargetId) {
+      this._markTargetClosing(oldTargetId);
       await this.cdp
         .send('Target.closeTarget', { targetId: oldTargetId }, undefined, 5000)
         .catch(() => {});
@@ -737,6 +751,7 @@ class BrowserSession extends EventEmitter {
     this.windowId = null;
     this.watchTab = null;
     this._activeControlTargetId = null;
+    this._closingTargetIds.clear();
   }
 }
 

@@ -6,8 +6,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { normalizeTimeBasedDrop, selectPriorityTargets, applyClaimedBenefitsToCampaigns } = require('../src/providers/twitchParser');
-const { TwitchProvider } = require('../src/providers/twitchProvider');
+const {
+  normalizeTimeBasedDrop,
+  selectPriorityTargets,
+  applyClaimedBenefitsToCampaigns,
+  preserveCampaignDetails,
+} = require('../src/providers/twitchParser');
+const { TwitchProvider, detectStreamGameSwitch } = require('../src/providers/twitchProvider');
 const { parseKickCampaignsPayload, selectKickPriorityTargets } = require('../src/providers/kickParser');
 const { Scheduler } = require('../src/core/scheduler');
 const { GameSearchService } = require('../src/core/gameSearch');
@@ -239,4 +244,176 @@ test('buildStartupCommand prefers PieDrops.exe when present and falls back to VB
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('applyClaimedBenefitsToCampaigns infers earlier claimed tiers when higher tier is claimed and campaign is not in progress', () => {
+  const claimedBenefitsMap = new Map([
+    ['ben-60', Date.parse('2026-12-08T09:01:50Z')],
+    ['ben-120', Date.parse('2026-12-08T10:01:47Z')],
+  ]);
+
+  const campaignMap = new Map([
+    [
+      'camp-gf4',
+      {
+        id: 'camp-gf4',
+        startAt: '2026-11-29T10:00:00Z',
+        inProgress: false,
+        drops: [
+          {
+            id: 'd-30',
+            benefitIds: ['ben-30-aged-out'],
+            isTimeBased: true,
+            requiredMinutes: 30,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+            startAt: '2026-11-29T10:00:00Z',
+          },
+          {
+            id: 'd-60',
+            benefitIds: ['ben-60'],
+            isTimeBased: true,
+            requiredMinutes: 60,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+            startAt: '2026-11-29T10:00:00Z',
+          },
+          {
+            id: 'd-120',
+            benefitIds: ['ben-120'],
+            isTimeBased: true,
+            requiredMinutes: 120,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+            startAt: '2026-11-29T10:00:00Z',
+          },
+        ],
+      },
+    ],
+    [
+      'camp-new-wave',
+      {
+        id: 'camp-new-wave',
+        startAt: '2026-11-29T10:00:00Z',
+        inProgress: false,
+        drops: [
+          {
+            id: 'd-new-30',
+            benefitIds: ['ben-new-30'],
+            isTimeBased: true,
+            requiredMinutes: 30,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+            startAt: '2026-12-20T10:00:00Z',
+          },
+          {
+            id: 'd-old-60',
+            benefitIds: ['ben-60'],
+            isTimeBased: true,
+            requiredMinutes: 60,
+            currentMinutes: 0,
+            percent: 0,
+            isClaimed: false,
+            canClaim: false,
+            startAt: '2026-11-29T10:00:00Z',
+          },
+        ],
+      },
+    ],
+  ]);
+
+  applyClaimedBenefitsToCampaigns(campaignMap, claimedBenefitsMap);
+  assert.equal(campaignMap.get('camp-gf4').drops[0].isClaimed, true);
+  assert.equal(campaignMap.get('camp-gf4').completed, true);
+  // Newly added wave starting AFTER the 60m drop was claimed must NOT be marked claimed
+  assert.equal(campaignMap.get('camp-new-wave').drops[0].isClaimed, false);
+  assert.equal(campaignMap.get('camp-new-wave').completed, false);
+});
+
+test('preserveCampaignDetails carries forward benefitIds and allowedChannels when fresh discovery misses them', () => {
+  const prevMap = new Map([
+    [
+      'camp-1',
+      {
+        id: 'camp-1',
+        gameSlug: 'marvel-rivals',
+        hasExactSlug: true,
+        directoryUrl: 'https://www.twitch.tv/directory/category/marvel-rivals',
+        allowedChannels: [{ login: 'mace', displayName: 'Mace' }],
+        drops: [
+          {
+            id: 'd1',
+            name: 'Thor Costume',
+            hasExactName: true,
+            benefitIds: ['ben-thor'],
+            imageUrl: 'https://img/thor.png',
+          },
+        ],
+      },
+    ],
+  ]);
+
+  const freshMap = new Map([
+    [
+      'camp-1',
+      {
+        id: 'camp-1',
+        gameSlug: 'marvel-rivals',
+        hasExactSlug: false,
+        directoryUrl: null,
+        allowedChannels: [],
+        drops: [
+          {
+            id: 'd1',
+            name: 'Drop (480m)',
+            hasExactName: false,
+            benefitIds: [],
+            imageUrl: null,
+          },
+        ],
+      },
+    ],
+  ]);
+
+  preserveCampaignDetails(freshMap, prevMap);
+  const merged = freshMap.get('camp-1');
+  assert.deepEqual(merged.drops[0].benefitIds, ['ben-thor']);
+  assert.equal(merged.drops[0].name, 'Thor Costume');
+  assert.equal(merged.drops[0].hasExactName, true);
+  assert.equal(merged.allowedChannels.length, 1);
+  assert.equal(merged.directoryUrl, 'https://www.twitch.tv/directory/category/marvel-rivals');
+});
+
+test('detectStreamGameSwitch ignores Streaming Together co-stream label and catches real game switches', () => {
+  const expected = { gameName: 'Marvel Rivals', gameSlug: 'marvel-rivals' };
+
+  assert.equal(
+    detectStreamGameSwitch([{ text: 'Streaming Together', href: '' }], expected),
+    null
+  );
+  assert.equal(
+    detectStreamGameSwitch(
+      [
+        { text: 'Streaming Together', href: '' },
+        { text: 'Marvel Rivals', href: '/directory/category/marvel-rivals' },
+      ],
+      expected
+    ),
+    null
+  );
+  assert.equal(
+    detectStreamGameSwitch(
+      [{ text: 'Just Chatting', href: '/directory/category/just-chatting' }],
+      expected
+    ),
+    'Just Chatting'
+  );
 });

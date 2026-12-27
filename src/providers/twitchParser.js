@@ -76,11 +76,13 @@ function normalizeTimeBasedDrop(rawDrop) {
     isClaimed,
     canClaim,
     dropInstanceID,
+    startAt: rawDrop.startAt || null,
+    endAt: rawDrop.endAt || null,
     imageUrl: firstBenefitImage,
   };
 }
 
-function normalizeCampaign(raw) {
+function normalizeCampaign(raw, { inProgress = false } = {}) {
   if (!raw || typeof raw !== 'object') return null;
 
   const gameName = raw.game?.displayName || raw.game?.name || 'Unknown Game';
@@ -132,14 +134,15 @@ function normalizeCampaign(raw) {
     directoryUrl: null,
     allowedChannels,
     drops,
+    inProgress: Boolean(inProgress),
     hasClaimable: drops.some((d) => d.canClaim),
     completed: drops.length > 0 && drops.every((d) => d.isClaimed),
   };
 }
 
-function mergeCampaignLists(existingMap, incomingRawList) {
+function mergeCampaignLists(existingMap, incomingRawList, opts = {}) {
   for (const raw of incomingRawList) {
-    const normalized = normalizeCampaign(raw);
+    const normalized = normalizeCampaign(raw, opts);
     if (!normalized) continue;
 
     const prev = existingMap.get(normalized.id);
@@ -188,6 +191,8 @@ function mergeCampaignLists(existingMap, incomingRawList) {
           requiredMinutes,
           percent,
           dropInstanceID,
+          startAt: d.startAt || old.startAt || null,
+          endAt: d.endAt || old.endAt || null,
           canClaim:
             !isClaimed && (Boolean(dropInstanceID) || (isTimeBased && currentMinutes >= requiredMinutes)),
         });
@@ -220,10 +225,70 @@ function mergeCampaignLists(existingMap, incomingRawList) {
       accountLinkURL: normalized.accountLinkURL || prev.accountLinkURL,
       allowedChannels: mergedAllowed,
       drops: mergedDrops,
+      inProgress: Boolean(prev.inProgress || normalized.inProgress),
       hasClaimable: mergedDrops.some((d) => d.canClaim),
       completed: mergedDrops.length > 0 && mergedDrops.every((d) => d.isClaimed),
     });
   }
+}
+
+/**
+ * Preserves static campaign details (benefitIds, exact drop names, images, allowedChannels,
+ * directoryUrl, exact slug) from a previous sync when a fresh full discovery sync did not
+ * re-capture DropCampaignDetails for a campaign. Never overwrites live progress or status.
+ */
+function preserveCampaignDetails(freshMap, previousMap) {
+  if (!freshMap || !previousMap || previousMap.size === 0) return freshMap;
+
+  for (const [id, fresh] of freshMap.entries()) {
+    const prev = previousMap.get(id);
+    if (!prev) continue;
+
+    if (
+      (!Array.isArray(fresh.allowedChannels) || fresh.allowedChannels.length === 0) &&
+      Array.isArray(prev.allowedChannels) &&
+      prev.allowedChannels.length > 0
+    ) {
+      fresh.allowedChannels = prev.allowedChannels.map((ch) => ({ ...ch }));
+    }
+    if (!fresh.hasExactSlug && prev.hasExactSlug && prev.gameSlug) {
+      fresh.gameSlug = prev.gameSlug;
+      fresh.hasExactSlug = true;
+    }
+    if (!fresh.directoryUrl && prev.directoryUrl) {
+      fresh.directoryUrl = prev.directoryUrl;
+    }
+
+    if (Array.isArray(fresh.drops) && Array.isArray(prev.drops) && prev.drops.length > 0) {
+      const prevDropsById = new Map(prev.drops.map((d) => [d.id, d]));
+      for (const drop of fresh.drops) {
+        const old = prevDropsById.get(drop.id);
+        if (!old) continue;
+        if (
+          (!Array.isArray(drop.benefitIds) || drop.benefitIds.length === 0) &&
+          Array.isArray(old.benefitIds) &&
+          old.benefitIds.length > 0
+        ) {
+          drop.benefitIds = [...old.benefitIds];
+        }
+        if (!drop.hasExactName && old.hasExactName && old.name) {
+          drop.name = old.name;
+          drop.hasExactName = true;
+        }
+        if (!drop.imageUrl && old.imageUrl) {
+          drop.imageUrl = old.imageUrl;
+        }
+        if (!drop.startAt && old.startAt) {
+          drop.startAt = old.startAt;
+        }
+        if (!drop.endAt && old.endAt) {
+          drop.endAt = old.endAt;
+        }
+      }
+    }
+  }
+
+  return freshMap;
 }
 
 /**
@@ -244,7 +309,9 @@ function extractCampaignsFromGqlPayload(payload, targetMap = new Map()) {
 
     // 2. Inventory in-progress campaigns: currentUser.inventory.dropCampaignsInProgress
     if (Array.isArray(data.currentUser?.inventory?.dropCampaignsInProgress)) {
-      mergeCampaignLists(targetMap, data.currentUser.inventory.dropCampaignsInProgress);
+      mergeCampaignLists(targetMap, data.currentUser.inventory.dropCampaignsInProgress, {
+        inProgress: true,
+      });
     }
 
     // 3. Single campaign detail lookup: user.dropCampaign
@@ -418,6 +485,50 @@ function applyClaimedBenefitsToCampaigns(campaignMap, claimedBenefitsMap) {
       }
     }
 
+    // If Twitch no longer reports this campaign in dropCampaignsInProgress and a strictly
+    // higher-minute cumulative tier is already claimed, infer any 0-progress lower-minute
+    // tier that aged out of Twitch's 20-item claimed history window as claimed too.
+    if (!campaign.inProgress) {
+      let highestClaimedMinutes = 0;
+      let highestClaimedAwardedMs = 0;
+      for (const drop of campaign.drops) {
+        if (drop.isTimeBased !== false && drop.isClaimed && drop.requiredMinutes > highestClaimedMinutes) {
+          highestClaimedMinutes = drop.requiredMinutes;
+          const dropAwardedMs = (drop.benefitIds || []).reduce((max, bid) => {
+            const ms = claimedBenefitsMap.get(String(bid)) || 0;
+            return ms > max ? ms : max;
+          }, 0);
+          highestClaimedAwardedMs = dropAwardedMs;
+        }
+      }
+
+      if (highestClaimedMinutes > 0) {
+        for (const drop of campaign.drops) {
+          if (
+            drop.isTimeBased !== false &&
+            !drop.isClaimed &&
+            !drop.canClaim &&
+            (Number(drop.currentMinutes) || 0) === 0 &&
+            drop.requiredMinutes > 0 &&
+            drop.requiredMinutes < highestClaimedMinutes
+          ) {
+            const dropStartMs = drop.startAt ? Date.parse(drop.startAt) : 0;
+            if (
+              dropStartMs &&
+              highestClaimedAwardedMs &&
+              dropStartMs > highestClaimedAwardedMs
+            ) {
+              continue;
+            }
+            drop.isClaimed = true;
+            drop.canClaim = false;
+            drop.currentMinutes = drop.requiredMinutes;
+            drop.percent = 100;
+          }
+        }
+      }
+    }
+
     campaign.hasClaimable = campaign.drops.some((d) => d.canClaim);
     campaign.completed = campaign.drops.length > 0 && campaign.drops.every((d) => d.isClaimed);
   }
@@ -495,18 +606,24 @@ function selectPriorityTargets(campaigns, priorityGames, { onlyLinkedAccounts = 
       return aEnd - bEnd;
     });
 
+    const nowMs = Date.now();
+    const isEarnableDrop = (d) =>
+      d.isTimeBased !== false &&
+      !d.isClaimed &&
+      (!d.endAt || Date.parse(d.endAt) > nowMs);
+
     for (const chosen of matches) {
       if (
         Array.isArray(chosen.drops) &&
         chosen.drops.length > 0 &&
-        !chosen.drops.some((d) => d.isTimeBased !== false && !d.isClaimed)
+        !chosen.drops.some(isEarnableDrop)
       ) {
         continue;
       }
       seenCampaignIds.add(chosen.id);
       const nextDrop =
-        chosen.drops.find((d) => d.isTimeBased !== false && !d.isClaimed && !d.canClaim) ||
-        chosen.drops.find((d) => d.isTimeBased !== false && !d.isClaimed) ||
+        chosen.drops.find((d) => isEarnableDrop(d) && !d.canClaim) ||
+        chosen.drops.find(isEarnableDrop) ||
         null;
 
       orderedTargets.push({
@@ -538,6 +655,7 @@ module.exports = {
   extractClaimedBacklogFromGqlPayload,
   finalizeClaimedBacklog,
   applyClaimedBenefitsToCampaigns,
+  preserveCampaignDetails,
   extractLiveChannelsFromGqlPayload,
   selectPriorityTargets,
   selectPriorityCampaign,
