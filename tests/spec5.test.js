@@ -17,6 +17,7 @@ const { parseKickCampaignsPayload, selectKickPriorityTargets } = require('../src
 const { Scheduler } = require('../src/core/scheduler');
 const { GameSearchService } = require('../src/core/gameSearch');
 const { buildStartupCommand } = require('../src/core/startup');
+const { buildWorkerWindowScript } = require('../src/core/winWindow');
 const { Logger } = require('../src/core/logger');
 const { Store } = require('../src/core/store');
 
@@ -416,4 +417,28 @@ test('detectStreamGameSwitch ignores Streaming Together co-stream label and catc
     ),
     'Just Chatting'
   );
+});
+
+test('buildWorkerWindowScript configures WS_EX_TOOLWINDOW and WS_EX_NOACTIVATE flags cleanly', () => {
+  const hiddenScript = buildWorkerWindowScript({
+    pid: 1234,
+    profileMarker: 'PieDrops\\profiles\\twitch',
+    noActivate: true,
+    hideFromTaskbar: true,
+  });
+  assert.match(hiddenScript, /\$applyNoActivate = 1/);
+  assert.match(hiddenScript, /\$applyHideTaskbar = 1/);
+  assert.match(hiddenScript, /0x00000080/);
+  assert.match(hiddenScript, /0x00040000/);
+  assert.match(hiddenScript, /IsWindowVisible/);
+  assert.match(hiddenScript, /ShowWindow/);
+
+  const shownScript = buildWorkerWindowScript({
+    pid: 1234,
+    profileMarker: 'PieDrops\\profiles\\twitch',
+    noActivate: false,
+    hideFromTaskbar: false,
+  });
+  assert.match(shownScript, /\$applyNoActivate = 0/);
+  assert.match(shownScript, /\$applyHideTaskbar = 0/);
 });

@@ -274,12 +274,13 @@ class BrowserSession extends EventEmitter {
     }
   }
 
-  async _applyWindowAppearance({ noActivate = null, setIcon = true } = {}) {
+  async _applyWindowAppearance({ noActivate = null, hideFromTaskbar = null, setIcon = true } = {}) {
     if (process.platform !== 'win32') return;
     await configureWorkerWindow({
       pid: this.proc?.pid || 0,
       profileMarker: `PieDrops\\profiles\\${this.providerId}`,
       noActivate,
+      hideFromTaskbar,
       setIcon,
     }).catch(() => {});
   }
@@ -651,7 +652,7 @@ class BrowserSession extends EventEmitter {
     if (!startVisible) {
       await this.setVisible(false);
     } else {
-      await this._applyWindowAppearance({ noActivate: false, setIcon: true });
+      await this._applyWindowAppearance({ noActivate: false, hideFromTaskbar: false, setIcon: true });
     }
 
     this.logger.success(this.providerId, 'Browser worker ready (audio muted at browser level).');
@@ -695,11 +696,11 @@ class BrowserSession extends EventEmitter {
             height: 740,
           },
         });
+        await this._applyWindowAppearance({ noActivate: false, hideFromTaskbar: false, setIcon: true });
         await this.watchTab.bringToFront();
-        await this._applyWindowAppearance({ noActivate: false, setIcon: true });
       } else {
-        // Keep windowState normal but tiny and off-screen so Chromium keeps visibilityState='visible'
-        // (guaranteed drop credit) while cutting GPU & DWM compositing pixels by ~75%.
+        // Keep windowState normal but tiny and off-screen (and hidden from Taskbar/Alt+Tab via WS_EX_TOOLWINDOW)
+        // so Chromium keeps visibilityState='visible' (guaranteed drop credit) without showing Edge on the taskbar.
         await this.cdp.send('Browser.setWindowBounds', {
           windowId: this.windowId,
           bounds: {
@@ -710,7 +711,7 @@ class BrowserSession extends EventEmitter {
             height: 260,
           },
         });
-        await this._applyWindowAppearance({ noActivate: true, setIcon: true });
+        await this._applyWindowAppearance({ noActivate: true, hideFromTaskbar: true, setIcon: true });
       }
     } catch (err) {
       this.logger.warn(this.providerId, `Could not adjust browser window bounds: ${err.message}`);

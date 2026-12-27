@@ -33,6 +33,12 @@ A lightweight, zero-dependency Windows app that watches and automatically claims
 5. Add games to your **Priority Game List** (top-to-bottom order), or switch **Active Drop Campaigns** to **All Live** and click **+ Add to Priority**.
 6. Right-click the system tray icon anytime to **Open Dashboard**, **Sync Now**, **Start / Pause Watching**, toggle **Start with Windows**, or **Quit PieDrops**.
 
+## How PieDrops Uses Microsoft Edge
+PieDrops uses your system's built-in **Microsoft Edge** as a quiet background worker rather than reverse-engineered pure-HTTP bots:
+- **Why a browser is required:** Kick sits behind Cloudflare Bot Management / Turnstile (which blocks plain HTTP scripts), and Twitch regularly rotates internal GraphQL query hashes. Running a real Edge session keeps both platforms working reliably and lets you complete sign-in or verification prompts if needed.
+- **Hidden & out of your way:** Background watch workers are muted at the browser level, kept off-screen, and hidden from the Windows Taskbar and Alt+Tab (you'll only see `msedge.exe` in Task Manager while actively watching or checking drops). You can also **close the Dashboard window anytime** and PieDrops will keep running in the system tray.
+- **Isolated & sleeps when idle:** PieDrops uses its own separate Edge profile (`%LOCALAPPDATA%\PieDrops\profiles`) so it never touches your personal Edge tabs, cookies, or history. When none of your priority games have active drops, the background Edge worker closes completely until the next check.
+
 ## Running 24/7 with PM2 (Windows Server)
 1. Start the background daemon from the project folder:
    ```powershell

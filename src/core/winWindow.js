@@ -9,22 +9,26 @@ function escapePsSingle(str) {
 }
 
 /**
- * Applies the PieDrops .ico and/or WS_EX_NOACTIVATE style to a Chromium worker window
- * on Windows using a lightweight hidden PowerShell/Win32 helper.
+ * Builds the Win32 PowerShell script that applies the PieDrops .ico, WS_EX_NOACTIVATE,
+ * and WS_EX_TOOLWINDOW (hide from Taskbar & Alt+Tab) styles to a Chromium worker window.
  */
-function configureWorkerWindow({ pid = 0, profileMarker = '', noActivate = null, setIcon = true } = {}) {
-  if (process.platform !== 'win32') return Promise.resolve(false);
-
-  const iconPath = setIcon && fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : '';
+function buildWorkerWindowScript({
+  pid = 0,
+  profileMarker = '',
+  iconPath = '',
+  noActivate = null,
+  hideFromTaskbar = null,
+} = {}) {
   const hasNoActivate = typeof noActivate === 'boolean';
-  if (!iconPath && !hasNoActivate) return Promise.resolve(false);
+  const hasHideTaskbar = typeof hideFromTaskbar === 'boolean';
 
-  const psScript = `
+  return `
 $ErrorActionPreference = 'SilentlyContinue'
 $targetPid = ${Number(pid) || 0}
 $marker = '${escapePsSingle(profileMarker)}'
 $iconPath = '${escapePsSingle(iconPath)}'
 $applyNoActivate = ${hasNoActivate ? (noActivate ? 1 : 0) : -1}
+$applyHideTaskbar = ${hasHideTaskbar ? (hideFromTaskbar ? 1 : 0) : -1}
 
 Add-Type -TypeDefinition @"
 using System;
@@ -64,6 +68,12 @@ public static class DmWin32 {
 
   [DllImport("user32.dll")]
   public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+  [DllImport("user32.dll")]
+  public static extern bool IsWindowVisible(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
   public static long GetExStyle(IntPtr hWnd) {
     if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, -20).ToInt64();
@@ -115,23 +125,73 @@ if ($iconPath -and (Test-Path $iconPath)) {
   $hBig = [DmWin32]::LoadImage([IntPtr]::Zero, $iconPath, 1, 32, 32, 0x10)
 }
 
+$wsExToolWindow = [long]0x00000080
+$wsExAppWindow = [long]0x00040000
+$wsExNoActivate = [long]0x08000000
+
 foreach ($hWnd in $hwnds) {
   if ($hSmall -ne [IntPtr]::Zero) { [void][DmWin32]::SendMessage($hWnd, 0x0080, [IntPtr]0, $hSmall) }
   if ($hBig -ne [IntPtr]::Zero) { [void][DmWin32]::SendMessage($hWnd, 0x0080, [IntPtr]1, $hBig) }
 
-  if ($applyNoActivate -ge 0) {
+  if ($applyNoActivate -ge 0 -or $applyHideTaskbar -ge 0) {
+    $wasVisible = [DmWin32]::IsWindowVisible($hWnd)
     $ex = [DmWin32]::GetExStyle($hWnd)
-    $wsExNoActivate = [long]0x08000000
+    $newEx = $ex
+
     if ($applyNoActivate -eq 1) {
-      $ex = $ex -bor $wsExNoActivate
-    } else {
-      $ex = $ex -band (-bnot $wsExNoActivate)
+      $newEx = $newEx -bor $wsExNoActivate
+    } elseif ($applyNoActivate -eq 0) {
+      $newEx = $newEx -band (-bnot $wsExNoActivate)
     }
-    [DmWin32]::SetExStyle($hWnd, $ex)
-    [void][DmWin32]::SetWindowPos($hWnd, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0004 -bor 0x0010 -bor 0x0020)
+
+    if ($applyHideTaskbar -eq 1) {
+      $newEx = ($newEx -bor $wsExToolWindow) -band (-bnot $wsExAppWindow)
+    } elseif ($applyHideTaskbar -eq 0) {
+      $newEx = ($newEx -band (-bnot $wsExToolWindow)) -bor $wsExAppWindow
+    }
+
+    if ($newEx -ne $ex) {
+      # Explorer only adds/removes taskbar buttons on a hidden -> visible transition
+      if ($wasVisible -and $applyHideTaskbar -ge 0) {
+        [void][DmWin32]::ShowWindow($hWnd, 0)
+      }
+      [DmWin32]::SetExStyle($hWnd, $newEx)
+      [void][DmWin32]::SetWindowPos($hWnd, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0002 -bor 0x0004 -bor 0x0010 -bor 0x0020)
+      if ($wasVisible -and $applyHideTaskbar -ge 0) {
+        # SW_SHOWNOACTIVATE (4) keeps Chromium visibilityState='visible' without stealing focus; SW_SHOW (5) restores normally
+        [void][DmWin32]::ShowWindow($hWnd, $(if ($applyHideTaskbar -eq 1) { 4 } else { 5 }))
+      }
+    }
   }
 }
 `;
+}
+
+/**
+ * Applies the PieDrops .ico, WS_EX_NOACTIVATE, and/or taskbar-hiding styles to a Chromium
+ * worker window on Windows using a lightweight hidden PowerShell/Win32 helper.
+ */
+function configureWorkerWindow({
+  pid = 0,
+  profileMarker = '',
+  noActivate = null,
+  hideFromTaskbar = null,
+  setIcon = true,
+} = {}) {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+
+  const iconPath = setIcon && fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : '';
+  const hasNoActivate = typeof noActivate === 'boolean';
+  const hasHideTaskbar = typeof hideFromTaskbar === 'boolean';
+  if (!iconPath && !hasNoActivate && !hasHideTaskbar) return Promise.resolve(false);
+
+  const psScript = buildWorkerWindowScript({
+    pid,
+    profileMarker,
+    iconPath,
+    noActivate,
+    hideFromTaskbar,
+  });
 
   return new Promise((resolve) => {
     execFile(
@@ -143,4 +203,4 @@ foreach ($hWnd in $hwnds) {
   });
 }
 
-module.exports = { configureWorkerWindow };
+module.exports = { configureWorkerWindow, buildWorkerWindowScript };
