@@ -207,31 +207,63 @@ class Store extends EventEmitter {
     return this.data.priorityGames;
   }
 
+  _isCanonicalClaimId(id) {
+    const str = String(id || '');
+    return Boolean(str) && !str.startsWith('claim-');
+  }
+
+  _isDuplicateClaim(existing, candidate) {
+    if (!existing || !candidate) return false;
+    if (existing.id && candidate.id && existing.id === candidate.id) return true;
+
+    // Two distinct canonical provider benefit IDs are always separate rewards,
+    // even when they share a generic name like "Drop 1" across daily campaigns.
+    if (this._isCanonicalClaimId(existing.id) && this._isCanonicalClaimId(candidate.id)) {
+      return false;
+    }
+
+    if ((existing.provider || 'twitch') !== (candidate.provider || 'twitch')) return false;
+
+    const exName = String(existing.dropName || '').trim().toLowerCase();
+    const candName = String(candidate.dropName || '').trim().toLowerCase();
+    if (!exName || exName !== candName) return false;
+
+    const exCamp = String(existing.campaignName || '').trim().toLowerCase();
+    const candCamp = String(candidate.campaignName || '').trim().toLowerCase();
+    if (exCamp && candCamp && exCamp !== candCamp) return false;
+
+    const exMs = Date.parse(existing.claimedAt || 0) || 0;
+    const candMs = Date.parse(candidate.claimedAt || 0) || 0;
+    const dedupeWindowMs = 30 * 60 * 1000;
+    return Math.abs(exMs - candMs) < dedupeWindowMs;
+  }
+
   _dedupeClaimedHistory(list) {
     const deduped = [];
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
-    // Sort newest first so we keep the most recent timestamp for any duplicate
-    const sorted = [...list].sort(
-      (a, b) => (Date.parse(b?.claimedAt || 0) || 0) - (Date.parse(a?.claimedAt || 0) || 0)
-    );
+    // Sort newest first (preferring canonical provider IDs over synthetic claim-* IDs)
+    const sorted = [...list].sort((a, b) => {
+      const diff = (Date.parse(b?.claimedAt || 0) || 0) - (Date.parse(a?.claimedAt || 0) || 0);
+      if (diff !== 0) return diff;
+      const aCanon = this._isCanonicalClaimId(a?.id) ? 1 : 0;
+      const bCanon = this._isCanonicalClaimId(b?.id) ? 1 : 0;
+      return bCanon - aCanon;
+    });
 
     for (const raw of sorted) {
       if (!raw || !raw.dropName) continue;
-      const rawMs = Date.parse(raw.claimedAt || 0) || 0;
-      const nameKey = String(raw.dropName).trim().toLowerCase();
-      const provider = raw.provider || 'twitch';
-
-      const dup = deduped.some((existing) => {
-        if (existing.id && raw.id && existing.id === raw.id) return true;
-        if ((existing.provider || 'twitch') !== provider) return false;
-        if (String(existing.dropName || '').trim().toLowerCase() !== nameKey) return false;
-        const exMs = Date.parse(existing.claimedAt || 0) || 0;
-        return Math.abs(exMs - rawMs) < sevenDaysMs;
-      });
-
-      if (!dup) {
+      const dupIdx = deduped.findIndex((existing) => this._isDuplicateClaim(existing, raw));
+      if (dupIdx === -1) {
         deduped.push(raw);
+      } else {
+        // Keep canonical provider id / richer metadata when merging a duplicate
+        const existing = deduped[dupIdx];
+        if (!this._isCanonicalClaimId(existing.id) && this._isCanonicalClaimId(raw.id)) {
+          existing.id = raw.id;
+        }
+        if (!existing.campaignName && raw.campaignName) {
+          existing.campaignName = raw.campaignName;
+        }
       }
     }
 
@@ -248,17 +280,7 @@ class Store extends EventEmitter {
       claimedAt: claim.claimedAt || new Date().toISOString(),
     };
 
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-    const entryMs = Date.parse(entry.claimedAt) || Date.now();
-    const nameKey = entry.dropName.trim().toLowerCase();
-
-    const duplicate = this.data.claimedHistory.some((c) => {
-      if (c.id === entry.id) return true;
-      if (c.provider !== entry.provider) return false;
-      if (String(c.dropName || '').trim().toLowerCase() !== nameKey) return false;
-      const cMs = Date.parse(c.claimedAt) || 0;
-      return Math.abs(cMs - entryMs) < sevenDaysMs;
-    });
+    const duplicate = this.data.claimedHistory.some((c) => this._isDuplicateClaim(c, entry));
     if (duplicate) return null;
 
     this.data.claimedHistory.unshift(entry);
@@ -271,7 +293,6 @@ class Store extends EventEmitter {
 
   mergeClaimedBacklog(items) {
     if (!Array.isArray(items) || items.length === 0) return 0;
-    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
     let changed = false;
 
     for (const raw of items) {
@@ -285,19 +306,9 @@ class Store extends EventEmitter {
         claimedAt: raw.claimedAt || new Date().toISOString(),
       };
 
-      const entryMs = Date.parse(entry.claimedAt) || 0;
-      const nameKey = entry.dropName.trim().toLowerCase();
-      const existingIdx = this.data.claimedHistory.findIndex((c) => {
-        if (c.id === entry.id) return true;
-        if (
-          c.provider === entry.provider &&
-          String(c.dropName || '').trim().toLowerCase() === nameKey
-        ) {
-          const cMs = Date.parse(c.claimedAt) || 0;
-          return Math.abs(cMs - entryMs) < sevenDaysMs;
-        }
-        return false;
-      });
+      const existingIdx = this.data.claimedHistory.findIndex((c) =>
+        this._isDuplicateClaim(c, entry)
+      );
 
       if (existingIdx === -1) {
         this.data.claimedHistory.push(entry);
@@ -305,6 +316,10 @@ class Store extends EventEmitter {
       } else {
         // Enrich gameName / campaignName / canonical Twitch id if needed
         const existing = this.data.claimedHistory[existingIdx];
+        if (!this._isCanonicalClaimId(existing.id) && this._isCanonicalClaimId(entry.id)) {
+          existing.id = entry.id;
+          changed = true;
+        }
         if (
           (existing.gameName === 'Twitch' || existing.gameName === 'Unknown Game') &&
           entry.gameName &&
