@@ -8,6 +8,8 @@ const state = {
   hideClaimedDrops: localStorage.getItem('dm.hideClaimedDrops') === 'true',
   dismissedUpdateVersion: null,
   shownUpdateModalVersion: null,
+  updateInstalling: false,
+  updateReconnectTimer: null,
   previewEnabled: false,
   previewTimer: null,
   logs: [],
@@ -67,7 +69,6 @@ const els = {
   updateBanner: document.getElementById('updateBanner'),
   updateBannerText: document.getElementById('updateBannerText'),
   viewUpdateNotesBtn: document.getElementById('viewUpdateNotesBtn'),
-  downloadUpdateBtn: document.getElementById('downloadUpdateBtn'),
   dismissUpdateBtn: document.getElementById('dismissUpdateBtn'),
   updateModal: document.getElementById('updateModal'),
   updateBackdrop: document.getElementById('updateBackdrop'),
@@ -76,7 +77,9 @@ const els = {
   updateModalTitle: document.getElementById('updateModalTitle'),
   updateModalMeta: document.getElementById('updateModalMeta'),
   updateModalNotes: document.getElementById('updateModalNotes'),
+  updateModalStatus: document.getElementById('updateModalStatus'),
   updateModalActionBtn: document.getElementById('updateModalActionBtn'),
+  updateModalInstallBtn: document.getElementById('updateModalInstallBtn'),
   signInModal: document.getElementById('signInModal'),
   signInBackdrop: document.getElementById('signInBackdrop'),
   closeSignInBtn: document.getElementById('closeSignInBtn'),
@@ -150,7 +153,6 @@ function renderUpdateUI() {
     els.updateBanner.classList.toggle('hidden', !showBanner);
     if (showBanner) {
       els.updateBannerText.textContent = `PieDrops v${u.latestVersion} is available (current: v${version}).`;
-      els.downloadUpdateBtn.href = u.downloadUrl || u.releaseUrl || '#';
     }
   }
 
@@ -158,8 +160,14 @@ function renderUpdateUI() {
     els.updateCheckStatus.classList.remove('has-update', 'is-error');
     if (u.updateAvailable && u.latestVersion) {
       els.updateCheckStatus.classList.add('has-update');
-      const targetUrl = escapeHtml(u.downloadUrl || u.releaseUrl || '#');
-      els.updateCheckStatus.innerHTML = `Update available: v${escapeHtml(u.latestVersion)} &mdash; <a href="${targetUrl}" target="_blank" rel="noopener noreferrer">Download</a>`;
+      els.updateCheckStatus.innerHTML = `Update available: v${escapeHtml(u.latestVersion)} &mdash; <a href="#" id="settingsReviewUpdateLink">Review &amp; Update</a>`;
+      const reviewLink = document.getElementById('settingsReviewUpdateLink');
+      if (reviewLink) {
+        reviewLink.addEventListener('click', (e) => {
+          e.preventDefault();
+          openUpdateModal(state.data?.updateStatus || u);
+        });
+      }
     } else if (u.error) {
       els.updateCheckStatus.classList.add('is-error');
       els.updateCheckStatus.textContent = u.error;
@@ -168,6 +176,10 @@ function renderUpdateUI() {
     } else {
       els.updateCheckStatus.textContent = '';
     }
+  }
+
+  if (u?.installProgress && els.updateModal && !els.updateModal.classList.contains('hidden')) {
+    syncUpdateModalProgress(u.installProgress);
   }
 
   if (
@@ -181,42 +193,130 @@ function renderUpdateUI() {
   }
 }
 
+function syncUpdateModalProgress(progress) {
+  if (!els.updateModalStatus || !progress) return;
+  els.updateModalStatus.classList.remove('hidden', 'has-update', 'is-error');
+  if (progress.stage === 'error') {
+    els.updateModalStatus.classList.add('is-error');
+  } else if (progress.stage === 'installing') {
+    els.updateModalStatus.classList.add('has-update');
+  }
+  els.updateModalStatus.textContent = progress.message || '';
+}
+
+function setUpdateModalBusy(busy) {
+  state.updateInstalling = Boolean(busy);
+  if (els.updateModalInstallBtn) {
+    els.updateModalInstallBtn.disabled = state.updateInstalling;
+    els.updateModalInstallBtn.textContent = state.updateInstalling ? 'Updating...' : 'Update';
+  }
+  if (els.updateModalCloseBtn) {
+    els.updateModalCloseBtn.disabled = state.updateInstalling;
+  }
+  if (els.closeUpdateModalBtn) {
+    els.closeUpdateModalBtn.disabled = state.updateInstalling;
+  }
+}
+
+function waitForRestartAndReload(expectedVersion) {
+  if (state.updateReconnectTimer) {
+    clearInterval(state.updateReconnectTimer);
+    state.updateReconnectTimer = null;
+  }
+  let sawDisconnect = false;
+  const startedAt = Date.now();
+
+  state.updateReconnectTimer = setInterval(async () => {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (
+          sawDisconnect ||
+          (expectedVersion && data?.appVersion && data.appVersion === expectedVersion)
+        ) {
+          clearInterval(state.updateReconnectTimer);
+          state.updateReconnectTimer = null;
+          window.location.reload();
+          return;
+        }
+      }
+    } catch {
+      sawDisconnect = true;
+    }
+
+    if (Date.now() - startedAt > 60_000) {
+      clearInterval(state.updateReconnectTimer);
+      state.updateReconnectTimer = null;
+      syncUpdateModalProgress({
+        stage: 'installing',
+        message: 'Update applied. If PieDrops has not reopened automatically, relaunch it from the Start Menu or Desktop.',
+      });
+      setUpdateModalBusy(false);
+    }
+  }, 1500);
+}
+
 function openUpdateModal(updateData = null) {
   const u = updateData || state.data?.updateStatus || {};
   const current = u.currentVersion || state.data?.appVersion || '1.0.0';
   const latest = u.latestVersion || null;
+  const canInstall = Boolean(u.updateAvailable && u.canAutoUpdate && u.setupDownloadUrl);
 
   if (u.updateAvailable && latest) {
     els.updateModalTitle.textContent = `Update Available — v${latest}`;
     els.updateModalMeta.textContent = `Installed: v${current} • Latest: v${latest}`;
+    els.updateModalCloseBtn.textContent = 'Cancel';
   } else if (u.error && !latest) {
     els.updateModalTitle.textContent = 'Update Check Failed';
     els.updateModalMeta.textContent = u.error;
+    els.updateModalCloseBtn.textContent = 'Close';
   } else {
     els.updateModalTitle.textContent = "You're Up to Date";
     els.updateModalMeta.textContent = latest
       ? `Installed: v${current} • Latest release: v${latest}`
       : `Installed: v${current}`;
+    els.updateModalCloseBtn.textContent = 'Close';
   }
 
   const notes = String(u.releaseNotes || '').trim();
   els.updateModalNotes.textContent = notes || 'No patch notes provided for this release.';
 
-  const actionUrl = u.updateAvailable
-    ? u.downloadUrl || u.releaseUrl || ''
-    : u.releaseUrl || '';
-  if (actionUrl) {
-    els.updateModalActionBtn.href = actionUrl;
-    els.updateModalActionBtn.textContent = u.updateAvailable ? 'Download Update' : 'View on GitHub';
-    els.updateModalActionBtn.classList.remove('hidden');
-  } else {
-    els.updateModalActionBtn.classList.add('hidden');
+  if (els.updateModalStatus) {
+    if (u.installProgress && (state.updateInstalling || u.installing)) {
+      syncUpdateModalProgress(u.installProgress);
+    } else {
+      els.updateModalStatus.classList.add('hidden');
+      els.updateModalStatus.classList.remove('has-update', 'is-error');
+      els.updateModalStatus.textContent = '';
+    }
   }
 
+  if (canInstall) {
+    els.updateModalInstallBtn.classList.remove('hidden');
+    els.updateModalActionBtn.classList.add('hidden');
+    els.updateModalActionBtn.href = u.downloadUrl || u.releaseUrl || '#';
+  } else {
+    els.updateModalInstallBtn.classList.add('hidden');
+    const actionUrl = u.updateAvailable
+      ? u.downloadUrl || u.releaseUrl || ''
+      : u.releaseUrl || '';
+    if (actionUrl) {
+      els.updateModalActionBtn.href = actionUrl;
+      els.updateModalActionBtn.textContent = u.updateAvailable ? 'Download Update' : 'View on GitHub';
+      els.updateModalActionBtn.className = u.updateAvailable ? 'btn btn-primary' : 'btn btn-ghost';
+      els.updateModalActionBtn.classList.remove('hidden');
+    } else {
+      els.updateModalActionBtn.classList.add('hidden');
+    }
+  }
+
+  setUpdateModalBusy(state.updateInstalling || Boolean(u.installing));
   els.updateModal.classList.remove('hidden');
 }
 
 function closeUpdateModal() {
+  if (state.updateInstalling) return;
   els.updateModal.classList.add('hidden');
 }
 
@@ -1040,6 +1140,40 @@ function bindEvents() {
   els.closeUpdateModalBtn.addEventListener('click', closeUpdateModal);
   els.updateModalCloseBtn.addEventListener('click', closeUpdateModal);
   els.updateBackdrop.addEventListener('click', closeUpdateModal);
+
+  els.updateModalInstallBtn.addEventListener('click', async () => {
+    if (state.updateInstalling) return;
+    const u = state.data?.updateStatus || {};
+    const targetVer = u.latestVersion || '';
+    setUpdateModalBusy(true);
+    syncUpdateModalProgress({
+      stage: 'downloading',
+      message: targetVer
+        ? `Downloading PieDrops v${targetVer}...`
+        : 'Downloading PieDrops update...',
+    });
+
+    try {
+      const res = await api('/api/updates/install', { method: 'POST' });
+      syncUpdateModalProgress({
+        stage: 'installing',
+        message: `Installing v${res.latestVersion || targetVer} and restarting PieDrops...`,
+      });
+      waitForRestartAndReload(res.latestVersion || targetVer);
+    } catch (err) {
+      setUpdateModalBusy(false);
+      syncUpdateModalProgress({
+        stage: 'error',
+        message: `Auto-update failed: ${err.message || 'Unknown error'}`,
+      });
+      if (u.downloadUrl || u.releaseUrl) {
+        els.updateModalActionBtn.href = u.downloadUrl || u.releaseUrl;
+        els.updateModalActionBtn.textContent = 'Download Manually';
+        els.updateModalActionBtn.className = 'btn btn-ghost';
+        els.updateModalActionBtn.classList.remove('hidden');
+      }
+    }
+  });
 
   els.dismissUpdateBtn.addEventListener('click', () => {
     state.dismissedUpdateVersion = state.data?.updateStatus?.latestVersion || '__dismissed__';

@@ -63,6 +63,7 @@ class DashboardServer {
     this.onShutdown = onShutdown;
 
     this.server = null;
+    this.boundPort = 47821;
     this.sseClients = new Set();
     this.gameSearch = new GameSearchService({ providers });
 
@@ -112,7 +113,8 @@ class DashboardServer {
     });
 
     const address = this.server.address();
-    return typeof address === 'object' && address ? address.port : port;
+    this.boundPort = typeof address === 'object' && address ? address.port : port;
+    return this.boundPort;
   }
 
   async stop() {
@@ -335,11 +337,35 @@ class DashboardServer {
       });
     }
 
-    // Update check
+    // Update check & 1-click install
     if (method === 'POST' && pathname === '/api/updates/check') {
       const result = await this.updater.checkForUpdates({ force: true });
       this._onStateChange();
       return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (method === 'POST' && pathname === '/api/updates/install') {
+      try {
+        this.logger.info('updater', 'Starting automatic PieDrops update...');
+        const result = await this.updater.installUpdate({
+          port: this.boundPort || 47821,
+          onProgress: () => this._onStateChange(),
+        });
+        this._onStateChange();
+        this.logger.success(
+          'updater',
+          `Downloaded PieDrops v${result.latestVersion}. Restarting to apply update...`
+        );
+        sendJson(res, 200, result);
+        if (typeof this.onShutdown === 'function') {
+          setTimeout(() => this.onShutdown(), 300);
+        }
+        return;
+      } catch (err) {
+        this._onStateChange();
+        this.logger.warn('updater', `Automatic update failed: ${err.message}`);
+        return sendJson(res, 400, { error: err.message });
+      }
     }
 
     // Graceful shutdown

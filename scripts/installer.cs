@@ -11,10 +11,76 @@ using System.Windows.Forms;
 namespace PieDropsInstaller {
   static class Program {
     [STAThread]
-    static void Main() {
+    static int Main(string[] args) {
+      bool silent = false;
+      bool noShortcuts = false;
+      bool noRelaunch = false;
+      string targetDir = null;
+      int waitPid = 0;
+      int port = 47821;
+
+      if (args != null) {
+        for (int i = 0; i < args.Length; i++) {
+          string a = args[i] ?? "";
+          if (string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase)) {
+            silent = true;
+          } else if (string.Equals(a, "--no-shortcuts", StringComparison.OrdinalIgnoreCase)) {
+            noShortcuts = true;
+          } else if (string.Equals(a, "--no-relaunch", StringComparison.OrdinalIgnoreCase)) {
+            noRelaunch = true;
+          } else if (string.Equals(a, "--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) {
+            targetDir = (args[++i] ?? "").Trim().Trim('"');
+          } else if (string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) {
+            int parsedPid;
+            if (int.TryParse(args[++i], out parsedPid) && parsedPid > 0) waitPid = parsedPid;
+          } else if (string.Equals(a, "--port", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) {
+            int parsedPort;
+            if (int.TryParse(args[++i], out parsedPort) && parsedPort > 0 && parsedPort <= 65535) port = parsedPort;
+          }
+        }
+      }
+
+      if (silent) {
+        if (string.IsNullOrEmpty(targetDir)) {
+          targetDir = InstallerEngine.GetDefaultInstallDir();
+        }
+        try {
+          InstallerEngine.StopRunningPieDrops(port, waitPid);
+          InstallerEngine.InstallFromEmbeddedZip(targetDir);
+
+          string exePath = Path.Combine(targetDir, "PieDrops.exe");
+          string icoPath = Path.Combine(targetDir, "assets", "piedrops.ico");
+
+          if (!noShortcuts) {
+            string startMenuDir = Path.Combine(
+              Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+            );
+            InstallerEngine.CreateShortcut(Path.Combine(startMenuDir, "PieDrops.lnk"), exePath, targetDir, icoPath);
+          }
+
+          if (!noRelaunch && File.Exists(exePath)) {
+            Process.Start(new ProcessStartInfo {
+              FileName = exePath,
+              WorkingDirectory = targetDir,
+              UseShellExecute = true
+            });
+          }
+          return 0;
+        } catch (Exception ex) {
+          MessageBox.Show(
+            "PieDrops automatic update failed:\n" + ex.Message + "\n\nYou can re-run PieDrops-Setup.exe manually to complete the update.",
+            "PieDrops Update",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Error
+          );
+          return 1;
+        }
+      }
+
       Application.EnableVisualStyles();
       Application.SetCompatibleTextRenderingDefault(false);
-      Application.Run(new InstallerForm());
+      Application.Run(new InstallerForm(targetDir, port));
+      return 0;
     }
   }
 
@@ -25,8 +91,10 @@ namespace PieDropsInstaller {
     private Button installBtn;
     private Button browseBtn;
     private Label statusLabel;
+    private int shutdownPort;
 
-    public InstallerForm() {
+    public InstallerForm(string initialDir = null, int port = 47821) {
+      shutdownPort = port;
       Text = "PieDrops Setup";
       FormBorderStyle = FormBorderStyle.FixedDialog;
       MaximizeBox = false;
@@ -63,11 +131,9 @@ namespace PieDropsInstaller {
       };
       Controls.Add(pathLabel);
 
-      string defaultDir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Programs",
-        "PieDrops"
-      );
+      string defaultDir = !string.IsNullOrEmpty(initialDir)
+        ? initialDir
+        : InstallerEngine.GetDefaultInstallDir();
 
       pathBox = new TextBox {
         Text = defaultDir,
@@ -148,11 +214,11 @@ namespace PieDropsInstaller {
       Application.DoEvents();
 
       try {
-        StopRunningPieDrops();
+        InstallerEngine.StopRunningPieDrops(shutdownPort, 0);
         statusLabel.Text = "Extracting PieDrops files...";
         Application.DoEvents();
 
-        InstallFromEmbeddedZip(targetDir);
+        InstallerEngine.InstallFromEmbeddedZip(targetDir);
 
         string exePath = Path.Combine(targetDir, "PieDrops.exe");
         string icoPath = Path.Combine(targetDir, "assets", "piedrops.ico");
@@ -160,11 +226,11 @@ namespace PieDropsInstaller {
         string startMenuDir = Path.Combine(
           Environment.GetFolderPath(Environment.SpecialFolder.Programs)
         );
-        CreateShortcut(Path.Combine(startMenuDir, "PieDrops.lnk"), exePath, targetDir, icoPath);
+        InstallerEngine.CreateShortcut(Path.Combine(startMenuDir, "PieDrops.lnk"), exePath, targetDir, icoPath);
 
         if (desktopShortcutBox.Checked) {
           string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-          CreateShortcut(Path.Combine(desktopDir, "PieDrops.lnk"), exePath, targetDir, icoPath);
+          InstallerEngine.CreateShortcut(Path.Combine(desktopDir, "PieDrops.lnk"), exePath, targetDir, icoPath);
         }
 
         statusLabel.Text = "Installed!";
@@ -185,10 +251,20 @@ namespace PieDropsInstaller {
         MessageBox.Show("Installation failed:\n" + ex.Message, "PieDrops Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
       }
     }
+  }
 
-    private static void StopRunningPieDrops() {
+  static class InstallerEngine {
+    public static string GetDefaultInstallDir() {
+      return Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Programs",
+        "PieDrops"
+      );
+    }
+
+    public static void StopRunningPieDrops(int port, int waitPid) {
       try {
-        var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:47821/api/app/shutdown");
+        var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/app/shutdown");
         req.Method = "POST";
         req.ContentType = "application/json";
         req.Timeout = 1500;
@@ -197,13 +273,29 @@ namespace PieDropsInstaller {
           stream.Write(body, 0, body.Length);
         }
         using (req.GetResponse()) {}
-        Thread.Sleep(1500);
       } catch {
-        // Not running
+        // Already shutting down or not running
       }
+
+      if (waitPid > 0) {
+        try {
+          using (var proc = Process.GetProcessById(waitPid)) {
+            if (!proc.HasExited) {
+              proc.WaitForExit(15000);
+            }
+          }
+        } catch {
+          // Process already exited
+        }
+      } else {
+        Thread.Sleep(1500);
+      }
+
+      // Give exiting child handles (tray/Edge) a brief moment to release locks
+      Thread.Sleep(500);
     }
 
-    private static void InstallFromEmbeddedZip(string targetDir) {
+    public static void InstallFromEmbeddedZip(string targetDir) {
       string tempDir = Path.Combine(Path.GetTempPath(), "piedrops-setup-" + Guid.NewGuid().ToString("N").Substring(0, 8));
       Directory.CreateDirectory(tempDir);
 
@@ -233,11 +325,27 @@ namespace PieDropsInstaller {
       }
     }
 
+    private static void CopyFileWithRetry(string sourceFile, string destFile) {
+      const int maxAttempts = 15;
+      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          File.Copy(sourceFile, destFile, true);
+          return;
+        } catch (IOException) {
+          if (attempt == maxAttempts) throw;
+          Thread.Sleep(400);
+        } catch (UnauthorizedAccessException) {
+          if (attempt == maxAttempts) throw;
+          Thread.Sleep(400);
+        }
+      }
+    }
+
     private static void CopyDirectory(string sourceDir, string targetDir) {
       Directory.CreateDirectory(targetDir);
       foreach (string file in Directory.GetFiles(sourceDir)) {
         string dest = Path.Combine(targetDir, Path.GetFileName(file));
-        File.Copy(file, dest, true);
+        CopyFileWithRetry(file, dest);
       }
       foreach (string dir in Directory.GetDirectories(sourceDir)) {
         string name = Path.GetFileName(dir);
@@ -248,7 +356,7 @@ namespace PieDropsInstaller {
       }
     }
 
-    private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string iconPath) {
+    public static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string iconPath) {
       Type shellType = Type.GetTypeFromProgID("WScript.Shell");
       if (shellType == null) return;
       dynamic shell = Activator.CreateInstance(shellType);

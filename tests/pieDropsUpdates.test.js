@@ -7,7 +7,12 @@ const os = require('os');
 const path = require('path');
 const { markProfileCleanExit } = require('../src/core/browserSession');
 const { migrateLegacyRuntimeDir } = require('../src/core/paths');
-const { UpdateChecker, compareSemver, parseGithubRepo } = require('../src/core/updater');
+const {
+  UpdateChecker,
+  compareSemver,
+  parseGithubRepo,
+  isTrustedDownloadUrl,
+} = require('../src/core/updater');
 
 test('markProfileCleanExit rewrites Crashed state to Normal without disturbing other keys', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'piedrops-prefs-'));
@@ -116,6 +121,107 @@ test('UpdateChecker handles 404, release assets, and network errors gracefully',
     const resErr = await checkerErr.checkForUpdates({ force: true });
     assert.equal(resErr.updateAvailable, false);
     assert.match(resErr.error, /ENOTFOUND/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('UpdateChecker prefers PieDrops-Setup.exe and downloads/launches silent installer on installUpdate', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'piedrops-auto-upd-'));
+  try {
+    const pkgPath = path.join(tmpDir, 'package.json');
+    const installDir = path.join(tmpDir, 'install');
+    fs.mkdirSync(installDir, { recursive: true });
+    fs.writeFileSync(
+      pkgPath,
+      JSON.stringify({
+        name: 'pie-drops',
+        version: '1.0.7',
+        repository: { type: 'git', url: 'https://github.com/ImmortalPie/PieDrops.git' },
+      }),
+      'utf8'
+    );
+
+    const fakeExeBytes = Buffer.alloc(2048, 0);
+    fakeExeBytes[0] = 0x4d; // 'M'
+    fakeExeBytes[1] = 0x5a; // 'Z'
+
+    let spawnedCall = null;
+    const checker = new UpdateChecker({
+      packageJsonPath: pkgPath,
+      installDir,
+      tempDir: tmpDir,
+      platform: 'win32',
+      isPm2: false,
+      minInstallerBytes: 1024,
+      fetchImpl: async (url) => {
+        if (String(url).includes('/releases/latest')) {
+          return {
+            status: 200,
+            ok: true,
+            json: async () => ({
+              tag_name: 'v1.0.8',
+              html_url: 'https://github.com/ImmortalPie/PieDrops/releases/tag/v1.0.8',
+              body: 'Auto-update test',
+              assets: [
+                {
+                  name: 'PieDrops-Portable.zip',
+                  browser_download_url:
+                    'https://github.com/ImmortalPie/PieDrops/releases/download/v1.0.8/PieDrops-Portable.zip',
+                },
+                {
+                  name: 'PieDrops-Setup.exe',
+                  browser_download_url:
+                    'https://github.com/ImmortalPie/PieDrops/releases/download/v1.0.8/PieDrops-Setup.exe',
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          status: 200,
+          ok: true,
+          url: 'https://objects.githubusercontent.com/PieDrops-Setup.exe',
+          headers: { get: () => String(fakeExeBytes.length) },
+          arrayBuffer: async () => fakeExeBytes,
+        };
+      },
+      spawnImpl: (exe, args, opts) => {
+        spawnedCall = { exe, args, opts };
+        return { unref() {} };
+      },
+    });
+
+    assert.equal(isTrustedDownloadUrl('https://github.com/ImmortalPie/PieDrops/releases/download/v1.0.8/PieDrops-Setup.exe'), true);
+    assert.equal(isTrustedDownloadUrl('https://evil.example.com/PieDrops-Setup.exe'), false);
+
+    const check = await checker.checkForUpdates({ force: true });
+    assert.equal(check.updateAvailable, true);
+    assert.equal(check.canAutoUpdate, true);
+    assert.match(check.downloadUrl, /PieDrops-Setup\.exe$/);
+    assert.match(check.setupDownloadUrl, /PieDrops-Setup\.exe$/);
+    assert.match(check.portableDownloadUrl, /PieDrops-Portable\.zip$/);
+
+    const installed = await checker.installUpdate({ port: 47821 });
+    assert.equal(installed.ok, true);
+    assert.equal(installed.restarting, true);
+    assert.equal(installed.latestVersion, '1.0.8');
+    assert.ok(spawnedCall);
+    assert.ok(fs.existsSync(spawnedCall.exe));
+    assert.ok(spawnedCall.args.includes('--silent'));
+    assert.ok(spawnedCall.args.includes('--dir'));
+    assert.ok(spawnedCall.args.includes(installDir));
+    assert.ok(spawnedCall.args.includes('--wait-pid'));
+    assert.ok(spawnedCall.args.includes('--no-shortcuts'));
+    assert.equal(spawnedCall.opts.detached, true);
+
+    // PM2 mode disables auto-update
+    const pm2Checker = new UpdateChecker({
+      packageJsonPath: pkgPath,
+      platform: 'win32',
+      isPm2: true,
+    });
+    assert.equal(pm2Checker.canAutoUpdate(), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
