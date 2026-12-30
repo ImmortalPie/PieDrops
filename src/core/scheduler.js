@@ -20,9 +20,11 @@ class Scheduler extends EventEmitter {
     this.campaignStallCounts = new Map();
     this.campaignCooldowns = new Map();
     this.campaignCooldownStreaks = new Map();
+    this.loggedNeedsLogin = new Set();
 
     for (const provider of this.providers.values()) {
       provider.on('login', () => {
+        this.loggedNeedsLogin.delete(provider.id);
         this.emit('state');
         if (this.running) {
           this.triggerRefresh(provider.id);
@@ -73,6 +75,7 @@ class Scheduler extends EventEmitter {
     for (const provider of targets) {
       if (!provider.enabled || provider.comingSoon) continue;
       this.forceFullSync.add(provider.id);
+      this.loggedNeedsLogin.delete(provider.id);
       if (this.timers.has(provider.id)) {
         clearTimeout(this.timers.get(provider.id));
         this.timers.delete(provider.id);
@@ -210,6 +213,7 @@ class Scheduler extends EventEmitter {
     const inventoryIntervalMs = Math.max(180, settings.checkIntervalSeconds || 300) * 1000;
     const fullCampaignIntervalMs = 20 * 60 * 1000; // Full /drops/campaigns scan every 20 min while watching
     let nextDelaySec = healthIntervalSec;
+    let skipReschedule = false;
 
     try {
       const now = Date.now();
@@ -254,16 +258,35 @@ class Scheduler extends EventEmitter {
           nextDelaySec = 15;
           return;
         }
+        if (login.transientError) {
+          this.logger.warn(
+            provider.id,
+            login.reason || `Temporary error checking ${provider.displayName} session. Retrying in 90s...`
+          );
+          nextDelaySec = 90;
+          return;
+        }
         await provider.stopWatching('Waiting for sign-in', {
           closeIdleWorker: true,
         });
-        this.logger.warn(
-          provider.id,
-          login.reason || `Not signed in to ${provider.displayName}. Click "Sign In" in the dashboard.`
-        );
-        nextDelaySec = 90;
+        if (!this.loggedNeedsLogin.has(provider.id)) {
+          this.loggedNeedsLogin.add(provider.id);
+          this.logger.warn(
+            provider.id,
+            login.reason || `Not signed in to ${provider.displayName}. Click "Sign In" in the dashboard.`
+          );
+        }
+        if (typeof provider.isBrowserVisible === 'function' && provider.isBrowserVisible()) {
+          nextDelaySec = 30;
+        } else {
+          // Park unsigned-in providers so they don't keep spawning/killing Edge in the background;
+          // Sign In, Import Token, or Sync Now wakes them immediately.
+          skipReschedule = true;
+        }
         return;
       }
+
+      this.loggedNeedsLogin.delete(provider.id);
 
       if (login.needsManualAction) {
         this.logger.warn(
@@ -474,7 +497,7 @@ class Scheduler extends EventEmitter {
     } finally {
       this.busyProviders.delete(provider.id);
       this.emit('state');
-      if (this.running) {
+      if (this.running && !skipReschedule) {
         this._scheduleProvider(provider.id, nextDelaySec * 1000);
       }
     }

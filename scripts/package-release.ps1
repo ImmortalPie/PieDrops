@@ -67,6 +67,30 @@ try {
   Copy-Item -Path $NodeExe -Destination (Join-Path $runtimeDir "node.exe") -Force
 
   # Compile silent native Windows launcher (PieDrops.exe) if csc.exe is available
+  $pkgMeta = Get-Content -Path (Join-Path $SourceDir "package.json") -Raw | ConvertFrom-Json
+  $appVer = if ($pkgMeta.version) { [string]$pkgMeta.version } else { "1.0.0" }
+  $asmVer = if ($appVer -match '^\d+\.\d+\.\d+$') { "$appVer.0" } else { "1.0.0.0" }
+
+  $launcherAsmInfo = Join-Path $stagingRoot "LauncherAssemblyInfo.cs"
+  @"
+using System.Reflection;
+[assembly: AssemblyTitle("PieDrops")]
+[assembly: AssemblyProduct("PieDrops")]
+[assembly: AssemblyVersion("$asmVer")]
+[assembly: AssemblyFileVersion("$asmVer")]
+[assembly: AssemblyInformationalVersion("$appVer")]
+"@ | Set-Content -Path $launcherAsmInfo -Encoding UTF8
+
+  $setupAsmInfo = Join-Path $stagingRoot "SetupAssemblyInfo.cs"
+  @"
+using System.Reflection;
+[assembly: AssemblyTitle("PieDrops Setup")]
+[assembly: AssemblyProduct("PieDrops")]
+[assembly: AssemblyVersion("$asmVer")]
+[assembly: AssemblyFileVersion("$asmVer")]
+[assembly: AssemblyInformationalVersion("$appVer")]
+"@ | Set-Content -Path $setupAsmInfo -Encoding UTF8
+
   $launcherCs = Join-Path $SourceDir "scripts\launcher.cs"
   $iconFile = Join-Path $SourceDir "assets\piedrops.ico"
   $cscCandidates = @(
@@ -81,6 +105,7 @@ try {
       $cscArgs += "/win32icon:$iconFile"
     }
     $cscArgs += $launcherCs
+    $cscArgs += $launcherAsmInfo
     & $csc @cscArgs
     if ($LASTEXITCODE -ne 0) {
       throw "csc.exe failed to compile PieDrops.exe"
@@ -126,6 +151,7 @@ try {
       $setupArgs += "/win32icon:$iconFile"
     }
     $setupArgs += $installerCs
+    $setupArgs += $setupAsmInfo
     & $csc @setupArgs
     if ($LASTEXITCODE -ne 0) {
       throw "csc.exe failed to compile PieDrops-Setup.exe"

@@ -29,7 +29,10 @@ class KickProvider extends BaseProvider {
       await this.session.ensureStarted({ startVisible: true });
       return true;
     }
-    await this.session.setVisible(visible);
+    await this.session.setVisible(visible, { preserveUrl: Boolean(this.currentWatch) });
+    if (this.session.watchTab && this.currentWatch) {
+      await this._ensureStreamPlaying(this.session.watchTab);
+    }
     return this.session.visible;
   }
 
@@ -123,6 +126,27 @@ class KickProvider extends BaseProvider {
   }
 
   async checkLoginStatus() {
+    if (
+      !this.session.isRunning() &&
+      (this.status === 'awaiting_login' ||
+        (typeof this.session.hasSavedProfile === 'function' && !this.session.hasSavedProfile()))
+    ) {
+      this.stopLoginPolling();
+      this.loggedIn = false;
+      this.username = null;
+      this.status = 'needs_login';
+      this.needsManualAction = false;
+      this.manualActionReason = null;
+      this.statusMessage = 'Click "Sign In to Kick" above to connect your Kick account.';
+      return {
+        loggedIn: false,
+        awaitingLogin: false,
+        username: null,
+        needsManualAction: false,
+        reason: 'Please click "Sign In to Kick" in the dashboard to log in.',
+      };
+    }
+
     await this.session.ensureStarted({ startVisible: false });
 
     // Fast cookie check on watchTab first so we never open an extra tab or load Kick's autoplay homepage
@@ -200,12 +224,16 @@ class KickProvider extends BaseProvider {
                 return { loggedIn: true, username: 'Kick User' };
               }
             }
-            return { loggedIn: false, status: r.status };
+            return {
+              loggedIn: false,
+              status: r.status,
+              transientError: r.status === 0 || r.status === 429 || r.status >= 500,
+            };
           } catch (e) {
-            return { loggedIn: false, error: e.message };
+            return { loggedIn: false, error: e.message, transientError: true };
           }
         })()`)
-        .catch(() => ({ loggedIn: false }));
+        .catch(() => ({ loggedIn: false, transientError: true }));
     });
 
     if (userRes?.manualVerification) {
@@ -214,6 +242,16 @@ class KickProvider extends BaseProvider {
         username: this.username,
         needsManualAction: true,
         reason: this.manualActionReason,
+      };
+    }
+
+    if (!userRes?.loggedIn && userRes?.transientError) {
+      return {
+        loggedIn: false,
+        transientError: true,
+        username: this.username,
+        needsManualAction: false,
+        reason: `Temporary Kick network error while verifying session${userRes.status ? ` (HTTP ${userRes.status})` : ''}. Retrying shortly...`,
       };
     }
 
@@ -240,7 +278,7 @@ class KickProvider extends BaseProvider {
     if (this.status === 'needs_login' || this.status === 'awaiting_login') {
       this.status = 'idle';
       if (this.session.visible && !this.currentWatch) {
-        await this.session.setVisible(false);
+        await this.session.setVisible(false, { preserveUrl: false });
       }
     }
 

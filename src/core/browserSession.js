@@ -52,11 +52,122 @@ function getFreePort() {
   });
 }
 
+function sanitizeHeadlessUserAgent(ua) {
+  if (!ua || typeof ua !== 'string') return null;
+  const cleaned = ua
+    .replace(/HeadlessChrome/g, 'Chrome')
+    .replace(/HeadlessEdg/g, 'Edg');
+  return cleaned !== ua ? cleaned : null;
+}
+
+function buildUserAgentOverride(rawUserAgent) {
+  const userAgent = sanitizeHeadlessUserAgent(rawUserAgent);
+  if (!userAgent) return null;
+
+  const edgMatch = userAgent.match(/Edg\/(\d+)\.(\d+\.\d+\.\d+)/);
+  const chromeMatch = userAgent.match(/Chrome\/(\d+)\.(\d+\.\d+\.\d+)/);
+  const verMatch = edgMatch || chromeMatch;
+  const major = verMatch ? verMatch[1] : '130';
+  const fullVersion = verMatch ? `${verMatch[1]}.${verMatch[2]}` : '130.0.0.0';
+  const browserBrand = edgMatch ? 'Microsoft Edge' : 'Google Chrome';
+
+  return {
+    userAgent,
+    platform: 'Win32',
+    userAgentMetadata: {
+      brands: [
+        { brand: 'Not?A_Brand', version: '99' },
+        { brand: 'Chromium', version: major },
+        { brand: browserBrand, version: major },
+      ],
+      fullVersion,
+      platform: 'Windows',
+      platformVersion: '15.0.0',
+      architecture: 'x86',
+      model: '',
+      mobile: false,
+    },
+  };
+}
+
+function buildBrowserLaunchArgs({
+  profileDir,
+  port,
+  headless = true,
+  muteAudio = true,
+} = {}) {
+  const initialPos = headless ? null : '100,80';
+  const initialSize = headless ? '1024,640' : '1120,740';
+  const disabledFeatures = [
+    'msEdgeSidebarV2',
+    'EdgeWorkspaces',
+    'msEdgeShoppingAssist',
+    'msEdgeDiscover',
+    'msEdgeCollections',
+    'msEdgeRewards',
+    'msEdgeSearchIndexer',
+    'msImplicitSignIn',
+    'msAccountConsistency',
+    'SpareRendererForSitePerProcess',
+    'Translate',
+    'OptimizationHints',
+    'MediaRouter',
+    'InterestFeedContentSuggestions',
+    'AutofillServerCommunication',
+  ].join(',');
+
+  const args = [
+    ...(headless ? ['--headless=new'] : []),
+    `--user-data-dir=${profileDir}`,
+    `--remote-debugging-port=${port}`,
+    '--remote-debugging-address=127.0.0.1',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-session-crashed-bubble',
+    '--hide-crash-restore-bubble',
+    '--disable-extensions',
+    '--disable-component-extensions-with-background-pages',
+    '--disable-default-apps',
+    '--disable-sync',
+    '--no-service-autorun',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-domain-reliability',
+    '--disable-client-side-phishing-detection',
+    '--disable-breakpad',
+    '--disable-crash-reporter',
+    '--disable-speech-api',
+    '--disable-notifications',
+    '--disable-translate',
+    '--disable-renderer-accessibility',
+    '--disable-gpu-shader-disk-cache',
+    '--disk-cache-size=1048576',
+    '--media-cache-size=1048576',
+    '--renderer-process-limit=2',
+    `--disable-features=${disabledFeatures}`,
+    '--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    `--window-size=${initialSize}`,
+    ...(initialPos ? [`--window-position=${initialPos}`] : []),
+    'about:blank',
+  ];
+
+  if (muteAudio) {
+    args.push('--mute-audio');
+  }
+
+  return args;
+}
+
 class TabHandle {
-  constructor(cdp, targetId, sessionId) {
+  constructor(cdp, targetId, sessionId, options = {}) {
     this.cdp = cdp;
     this.targetId = targetId;
     this.sessionId = sessionId;
+    this.userAgentOverride = options.userAgentOverride || null;
+    this._blockedUrls = [];
     this.networkListeners = new Set();
     this.pendingNetworkRequests = new Map();
     this._networkWired = false;
@@ -70,6 +181,15 @@ class TabHandle {
     await this.send('Page.enable');
     await this.send('Runtime.enable');
     await this.send('Network.enable');
+    if (this.userAgentOverride) {
+      await this.send('Network.setUserAgentOverride', this.userAgentOverride).catch(async () => {
+        if (this.userAgentOverride?.userAgent) {
+          await this.send('Network.setUserAgentOverride', {
+            userAgent: this.userAgentOverride.userAgent,
+          }).catch(() => {});
+        }
+      });
+    }
     this._wireNetwork();
   }
 
@@ -194,8 +314,9 @@ class TabHandle {
   }
 
   async setBlockedUrls(urls = []) {
+    this._blockedUrls = Array.isArray(urls) ? [...urls] : [];
     try {
-      await this.send('Network.setBlockedURLs', { urls });
+      await this.send('Network.setBlockedURLs', { urls: this._blockedUrls });
     } catch {
       // ignore if unsupported
     }
@@ -224,15 +345,30 @@ class BrowserSession extends EventEmitter {
     this.profileDir = getProfileDir(providerId);
 
     this.proc = null;
+    this._procExitPromise = null;
     this.cdp = null;
     this.debugPort = null;
     this.windowId = null;
     this.visible = false;
+    this.headless = true;
+    this.userAgentOverride = null;
     this.watchTab = null;
     this._activeControlTargetId = null;
     this._closingTargetIds = new Map();
     this._controlQueue = Promise.resolve();
     this._starting = null;
+    this._modeSwitch = null;
+  }
+
+  hasSavedProfile() {
+    try {
+      return (
+        fs.existsSync(path.join(this.profileDir, 'Default', 'Network', 'Cookies')) ||
+        fs.existsSync(path.join(this.profileDir, 'Default', 'Cookies'))
+      );
+    } catch {
+      return false;
+    }
   }
 
   isRunning() {
@@ -240,9 +376,13 @@ class BrowserSession extends EventEmitter {
   }
 
   async ensureStarted({ startVisible = false } = {}) {
+    if (this._modeSwitch) {
+      await this._modeSwitch;
+    }
+
     if (this.isRunning()) {
       await this.ensureTabs({ startVisible });
-      if (startVisible && !this.visible) {
+      if (startVisible && (!this.visible || this.headless)) {
         await this.setVisible(true);
       }
       return;
@@ -251,7 +391,7 @@ class BrowserSession extends EventEmitter {
     if (this._starting) {
       await this._starting;
       await this.ensureTabs({ startVisible });
-      if (startVisible && !this.visible) {
+      if (startVisible && (!this.visible || this.headless)) {
         await this.setVisible(true);
       }
       return;
@@ -272,6 +412,12 @@ class BrowserSession extends EventEmitter {
     } catch {
       return await this.cdp.send('Target.createTarget', { url });
     }
+  }
+
+  _newTabHandle(targetId, sessionId) {
+    return new TabHandle(this.cdp, targetId, sessionId, {
+      userAgentOverride: this.userAgentOverride,
+    });
   }
 
   async _applyWindowAppearance({ noActivate = null, hideFromTaskbar = null, setIcon = true } = {}) {
@@ -354,7 +500,7 @@ class BrowserSession extends EventEmitter {
           targetId: watchTargetId,
           flatten: true,
         });
-        this.watchTab = new TabHandle(this.cdp, watchTargetId, attached.sessionId);
+        this.watchTab = this._newTabHandle(watchTargetId, attached.sessionId);
         await this.watchTab.init();
 
         try {
@@ -366,7 +512,9 @@ class BrowserSession extends EventEmitter {
           this.windowId = null;
         }
 
-        await this.setVisible(Boolean(startVisible || this.visible));
+        if (startVisible && (!this.visible || this.headless)) {
+          await this.setVisible(true);
+        }
       }
 
       // Close any stray restored/accumulated tabs so only watchTab stays open in steady state
@@ -397,7 +545,7 @@ class BrowserSession extends EventEmitter {
           targetId,
           flatten: true,
         });
-        const tab = new TabHandle(this.cdp, targetId, attached.sessionId);
+        const tab = this._newTabHandle(targetId, attached.sessionId);
         await tab.init();
         return await fn(tab);
       } finally {
@@ -433,7 +581,7 @@ class BrowserSession extends EventEmitter {
       targetId: newTargetId,
       flatten: true,
     });
-    const newTab = new TabHandle(this.cdp, newTargetId, attached.sessionId);
+    const newTab = this._newTabHandle(newTargetId, attached.sessionId);
     await newTab.init();
     this.watchTab = newTab;
 
@@ -500,79 +648,32 @@ class BrowserSession extends EventEmitter {
     const port = await getFreePort();
     this.debugPort = port;
 
-    const initialPos = startVisible ? '100,80' : '-2400,-2400';
-    const initialSize = startVisible ? '1120,740' : '360,260';
-    const disabledFeatures = [
-      'msEdgeSidebarV2',
-      'EdgeWorkspaces',
-      'msEdgeShoppingAssist',
-      'msEdgeDiscover',
-      'msEdgeCollections',
-      'msEdgeRewards',
-      'msEdgeSearchIndexer',
-      'msImplicitSignIn',
-      'msAccountConsistency',
-      'SpareRendererForSitePerProcess',
-      'Translate',
-      'OptimizationHints',
-      'MediaRouter',
-      'InterestFeedContentSuggestions',
-      'AutofillServerCommunication',
-    ].join(',');
-
-    const args = [
-      `--user-data-dir=${this.profileDir}`,
-      `--remote-debugging-port=${port}`,
-      '--remote-debugging-address=127.0.0.1',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-session-crashed-bubble',
-      '--hide-crash-restore-bubble',
-      '--disable-extensions',
-      '--disable-component-extensions-with-background-pages',
-      '--disable-default-apps',
-      '--disable-sync',
-      '--no-service-autorun',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-domain-reliability',
-      '--disable-client-side-phishing-detection',
-      '--disable-breakpad',
-      '--disable-crash-reporter',
-      '--disable-speech-api',
-      '--disable-notifications',
-      '--disable-translate',
-      '--disable-renderer-accessibility',
-      '--disable-gpu-shader-disk-cache',
-      '--disk-cache-size=1048576',
-      '--media-cache-size=1048576',
-      '--renderer-process-limit=2',
-      `--disable-features=${disabledFeatures}`,
-      '--autoplay-policy=no-user-gesture-required',
-      '--disable-background-timer-throttling',
-      '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding',
-      `--window-size=${initialSize}`,
-      `--window-position=${initialPos}`,
-      'about:blank',
-    ];
-
-    if (this.muteAudio) {
-      args.push('--mute-audio');
-    }
+    const launchHeadless = !startVisible;
+    const args = buildBrowserLaunchArgs({
+      profileDir: this.profileDir,
+      port,
+      headless: launchHeadless,
+      muteAudio: this.muteAudio,
+    });
 
     this.logger.info(
       this.providerId,
-      `Launching browser worker (${exePath.split('\\').pop()}) on local debug port ${port}...`
+      `Launching browser worker (${exePath.split('\\').pop()}, ${launchHeadless ? 'headless' : 'windowed'}) on local debug port ${port}...`
     );
 
     const proc = spawn(exePath, args, {
       detached: false,
       stdio: 'ignore',
-      windowsHide: false,
+      windowsHide: launchHeadless,
     });
     this.proc = proc;
+    this._procExitPromise = new Promise((resolve) => {
+      proc.once('exit', resolve);
+      proc.once('error', resolve);
+    });
     this.visible = Boolean(startVisible);
+    this.headless = launchHeadless;
+    this.userAgentOverride = null;
 
     // Run background worker at BelowNormal priority so it never competes with server/game workloads
     try {
@@ -597,6 +698,9 @@ class BrowserSession extends EventEmitter {
     });
 
     const versionInfo = await this._waitForDevTools(port, 15000);
+    this.userAgentOverride = launchHeadless
+      ? buildUserAgentOverride(versionInfo['User-Agent'])
+      : null;
     const cdp = new CDPClient(versionInfo.webSocketDebuggerUrl);
     await cdp.connect(15000);
     this.cdp = cdp;
@@ -631,16 +735,11 @@ class BrowserSession extends EventEmitter {
       flatten: true,
     });
 
-    this.watchTab = new TabHandle(cdp, watchTargetId, watchAttach.sessionId);
+    this.watchTab = this._newTabHandle(watchTargetId, watchAttach.sessionId);
     await this.watchTab.init();
 
     // Close any stray extra tabs Edge restored from a prior session (prevents zombie 150 MB renderers)
     await this._pruneExtraTabs([watchTargetId]);
-
-    // Only bring watch tab to front when visibly shown; never steal focus in background mode
-    if (startVisible) {
-      await this.watchTab.bringToFront();
-    }
 
     try {
       const winInfo = await cdp.send('Browser.getWindowForTarget', { targetId: watchTargetId });
@@ -649,13 +748,18 @@ class BrowserSession extends EventEmitter {
       this.windowId = null;
     }
 
-    if (!startVisible) {
-      await this.setVisible(false);
-    } else {
+    // Only apply window icon & foreground activation when visibly shown; headless mode has no OS window
+    if (!launchHeadless) {
       await this._applyWindowAppearance({ noActivate: false, hideFromTaskbar: false, setIcon: true });
+      await this.watchTab.bringToFront();
     }
 
-    this.logger.success(this.providerId, 'Browser worker ready (audio muted at browser level).');
+    this.logger.success(
+      this.providerId,
+      launchHeadless
+        ? 'Browser worker ready (headless background mode, audio muted).'
+        : 'Browser worker ready (audio muted at browser level).'
+    );
   }
 
   async _waitForDevTools(port, timeoutMs) {
@@ -680,46 +784,75 @@ class BrowserSession extends EventEmitter {
     throw new Error(`Timed out waiting for browser DevTools endpoint on port ${port}.`);
   }
 
-  async setVisible(visible) {
-    this.visible = Boolean(visible);
-    if (!this.isRunning() || this.windowId === null) return;
+  async setVisible(visible, { preserveUrl = false } = {}) {
+    const wantVisible = Boolean(visible);
+    const wantHeadless = !wantVisible;
 
-    try {
-      if (this.visible) {
-        await this.cdp.send('Browser.setWindowBounds', {
-          windowId: this.windowId,
-          bounds: {
-            windowState: 'normal',
-            left: 110,
-            top: 70,
-            width: 1120,
-            height: 740,
-          },
-        });
-        await this._applyWindowAppearance({ noActivate: false, hideFromTaskbar: false, setIcon: true });
-        await this.watchTab.bringToFront();
-      } else {
-        // Keep windowState normal but tiny and off-screen (and hidden from Taskbar/Alt+Tab via WS_EX_TOOLWINDOW)
-        // so Chromium keeps visibilityState='visible' (guaranteed drop credit) without showing Edge on the taskbar.
-        await this.cdp.send('Browser.setWindowBounds', {
-          windowId: this.windowId,
-          bounds: {
-            windowState: 'normal',
-            left: -2400,
-            top: -2400,
-            width: 360,
-            height: 260,
-          },
-        });
-        await this._applyWindowAppearance({ noActivate: true, hideFromTaskbar: true, setIcon: true });
+    if (this._modeSwitch) {
+      await this._modeSwitch;
+    }
+
+    if (!this.isRunning()) {
+      this.visible = wantVisible;
+      this.headless = wantHeadless;
+      return;
+    }
+
+    // Already in the requested headless/headed mode
+    if (this.visible === wantVisible && this.headless === wantHeadless) {
+      if (wantVisible && this.watchTab) {
+        await this.watchTab.bringToFront().catch(() => {});
       }
-    } catch (err) {
-      this.logger.warn(this.providerId, `Could not adjust browser window bounds: ${err.message}`);
+      return;
+    }
+
+    // Switching between headless background mode and a visible desktop window requires
+    // restarting the worker cleanly (same profile/cookies preserved on disk).
+    const doSwitch = async () => {
+      let prevUrl = null;
+      const prevBlockedUrls = Array.isArray(this.watchTab?._blockedUrls)
+        ? [...this.watchTab._blockedUrls]
+        : [];
+
+      if (preserveUrl && this.watchTab) {
+        const cur = await this.watchTab.getCurrentUrl().catch(() => '');
+        if (/^https?:\/\//i.test(cur)) {
+          prevUrl = cur;
+        }
+      }
+
+      this.logger.info(
+        this.providerId,
+        wantVisible
+          ? 'Opening visible browser window...'
+          : 'Switching browser worker to headless background mode...'
+      );
+
+      await this.close();
+      await this._start({ startVisible: wantVisible });
+
+      if (prevBlockedUrls.length > 0 && this.watchTab) {
+        await this.watchTab.setBlockedUrls(prevBlockedUrls);
+      }
+      if (prevUrl && this.watchTab) {
+        await this.watchTab.navigate(prevUrl, 2500);
+        if (wantVisible) {
+          await this.watchTab.bringToFront().catch(() => {});
+        }
+      }
+    };
+
+    this._modeSwitch = doSwitch();
+    try {
+      await this._modeSwitch;
+    } finally {
+      this._modeSwitch = null;
     }
   }
 
   async close() {
     const proc = this.proc;
+    const exitPromise = this._procExitPromise;
     const cdp = this.cdp;
     this._cleanupState();
 
@@ -732,7 +865,12 @@ class BrowserSession extends EventEmitter {
       cdp.close();
     }
 
-    if (proc && !proc.killed) {
+    // Wait briefly for Edge to flush cookies and exit cleanly before force-killing
+    if (exitPromise) {
+      await Promise.race([exitPromise, sleep(2000)]);
+    }
+
+    if (proc && proc.exitCode === null && !proc.killed) {
       try {
         proc.kill();
       } catch {
@@ -740,20 +878,30 @@ class BrowserSession extends EventEmitter {
       }
     }
 
-    // Give Edge a moment to flush cookies and exit cleanly, then ensure no zombie
-    // process remains holding this provider's profile lock.
-    await sleep(1200);
+    await sleep(400);
     await this._terminateStaleProfileProcesses();
   }
 
   _cleanupState() {
     this.proc = null;
+    this._procExitPromise = null;
     this.cdp = null;
     this.windowId = null;
+    this.visible = false;
+    this.headless = true;
+    this.userAgentOverride = null;
     this.watchTab = null;
     this._activeControlTargetId = null;
     this._closingTargetIds.clear();
   }
 }
 
-module.exports = { BrowserSession, TabHandle, sleep, markProfileCleanExit };
+module.exports = {
+  BrowserSession,
+  TabHandle,
+  sleep,
+  markProfileCleanExit,
+  sanitizeHeadlessUserAgent,
+  buildUserAgentOverride,
+  buildBrowserLaunchArgs,
+};

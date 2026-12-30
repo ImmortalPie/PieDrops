@@ -18,6 +18,11 @@ const { Scheduler } = require('../src/core/scheduler');
 const { GameSearchService } = require('../src/core/gameSearch');
 const { buildStartupCommand } = require('../src/core/startup');
 const { buildWorkerWindowScript } = require('../src/core/winWindow');
+const {
+  sanitizeHeadlessUserAgent,
+  buildUserAgentOverride,
+  buildBrowserLaunchArgs,
+} = require('../src/core/browserSession');
 const { Logger } = require('../src/core/logger');
 const { Store } = require('../src/core/store');
 
@@ -441,4 +446,94 @@ test('buildWorkerWindowScript configures WS_EX_TOOLWINDOW and WS_EX_NOACTIVATE f
   });
   assert.match(shownScript, /\$applyNoActivate = 0/);
   assert.match(shownScript, /\$applyHideTaskbar = 0/);
+});
+
+test('buildBrowserLaunchArgs uses --headless=new for background workers and windowed flags when visible', () => {
+  const headlessArgs = buildBrowserLaunchArgs({
+    profileDir: 'C:\\Temp\\twitch',
+    port: 9222,
+    headless: true,
+    muteAudio: true,
+  });
+  assert.ok(headlessArgs.includes('--headless=new'));
+  assert.ok(headlessArgs.includes('--mute-audio'));
+  assert.ok(!headlessArgs.some((a) => a.startsWith('--window-position=')));
+
+  const visibleArgs = buildBrowserLaunchArgs({
+    profileDir: 'C:\\Temp\\twitch',
+    port: 9222,
+    headless: false,
+    muteAudio: true,
+  });
+  assert.ok(!visibleArgs.includes('--headless=new'));
+  assert.ok(visibleArgs.some((a) => a.startsWith('--window-position=')));
+});
+
+test('buildUserAgentOverride strips HeadlessChrome/HeadlessEdg and builds clean Client Hints', () => {
+  const raw =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0';
+  assert.equal(
+    sanitizeHeadlessUserAgent(raw),
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0'
+  );
+  assert.equal(
+    sanitizeHeadlessUserAgent(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/159.0.0.0 Edg/159.0.0.0'
+    ),
+    null
+  );
+
+  const override = buildUserAgentOverride(raw);
+  assert.ok(override);
+  assert.ok(!override.userAgent.includes('Headless'));
+  assert.equal(override.userAgentMetadata.fullVersion, '159.0.0.0');
+  assert.ok(
+    override.userAgentMetadata.brands.some((b) => b.brand === 'Microsoft Edge' && b.version === '159')
+  );
+});
+
+test('Scheduler parks unsigned-in providers instead of polling every 90s, but retries transient errors', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drops-miner-park-'));
+  try {
+    const store = new Store(path.join(tmpDir, 'settings.json'));
+    const logger = new Logger();
+
+    let stopCalls = 0;
+    let loginResult = { loggedIn: false, awaitingLogin: false, reason: 'Not signed in' };
+    const fakeProvider = new (require('events').EventEmitter)();
+    fakeProvider.id = 'kick';
+    fakeProvider.displayName = 'Kick';
+    fakeProvider.enabled = true;
+    fakeProvider.comingSoon = false;
+    fakeProvider.status = 'idle';
+    fakeProvider.loggedIn = false;
+    fakeProvider.getCurrentWatch = () => null;
+    fakeProvider.isBrowserVisible = () => false;
+    fakeProvider.checkLoginStatus = async () => loginResult;
+    fakeProvider.stopWatching = async () => {
+      stopCalls += 1;
+    };
+    fakeProvider.getStateSnapshot = () => ({ id: 'kick', status: fakeProvider.status });
+    fakeProvider.shutdown = async () => {};
+
+    const scheduler = new Scheduler({
+      providers: new Map([['kick', fakeProvider]]),
+      store,
+      logger,
+    });
+    scheduler.running = true;
+
+    await scheduler._runCycle(fakeProvider);
+    assert.equal(stopCalls, 1);
+    assert.equal(scheduler.timers.has('kick'), false, 'unsigned-in provider should be parked');
+
+    // Transient error should schedule a retry timer instead of parking
+    loginResult = { loggedIn: false, transientError: true, reason: 'Temporary 503' };
+    await scheduler._runCycle(fakeProvider);
+    assert.equal(scheduler.timers.has('kick'), true, 'transient login error should reschedule');
+
+    await scheduler.shutdown();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

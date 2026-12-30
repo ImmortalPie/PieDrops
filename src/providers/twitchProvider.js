@@ -97,9 +97,9 @@ class TwitchProvider extends BaseProvider {
       await this.session.ensureStarted({ startVisible: true });
       return true;
     }
-    await this.session.setVisible(visible);
+    await this.session.setVisible(visible, { preserveUrl: Boolean(this.currentWatch) });
     if (this.session.watchTab && this.currentWatch) {
-      await this._applyLowCpuOverlay(this.session.watchTab, !this.session.visible);
+      await this._ensureStreamPlaying(this.session.watchTab);
     }
     return this.session.visible;
   }
@@ -142,6 +142,26 @@ class TwitchProvider extends BaseProvider {
   }
 
   async checkLoginStatus() {
+    if (
+      !this.session.isRunning() &&
+      (this.status === 'awaiting_login' ||
+        (typeof this.session.hasSavedProfile === 'function' && !this.session.hasSavedProfile()))
+    ) {
+      this.stopLoginPolling();
+      this.loggedIn = false;
+      this.username = null;
+      this.status = 'needs_login';
+      this.needsManualAction = false;
+      this.manualActionReason = null;
+      return {
+        loggedIn: false,
+        awaitingLogin: false,
+        username: null,
+        needsManualAction: false,
+        reason: 'Please click "Sign In to Twitch" in the dashboard to log in.',
+      };
+    }
+
     await this.session.ensureStarted({ startVisible: false });
 
     const cookies = await this.session.watchTab.getCookies([
@@ -192,7 +212,7 @@ class TwitchProvider extends BaseProvider {
       this.status = 'idle';
       // Hide window automatically once user finishes signing in
       if (this.session.visible && !this.currentWatch) {
-        await this.session.setVisible(false);
+        await this.session.setVisible(false, { preserveUrl: false });
       }
     }
 

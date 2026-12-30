@@ -80,3 +80,29 @@ test('KickProvider preserves awaiting_login without opening control tab until co
   assert.equal(provider.status, 'awaiting_login');
   assert.equal(controlTabCalls, 0);
 });
+
+test('Providers skip launching Edge on checkLoginStatus when no saved profile exists', async () => {
+  const logger = new Logger();
+  for (const ProviderClass of [TwitchProvider, KickProvider]) {
+    const provider = new ProviderClass({
+      config: { enabled: true, displayName: ProviderClass.name, urls: {} },
+      logger,
+    });
+
+    let started = 0;
+    provider.session = {
+      visible: false,
+      isRunning: () => false,
+      hasSavedProfile: () => false,
+      ensureStarted: async () => {
+        started += 1;
+      },
+      close: async () => {},
+    };
+
+    const res = await provider.checkLoginStatus();
+    assert.equal(res.loggedIn, false);
+    assert.equal(provider.status, 'needs_login');
+    assert.equal(started, 0);
+  }
+});

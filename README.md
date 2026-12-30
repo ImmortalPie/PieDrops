@@ -36,7 +36,7 @@ A lightweight, zero-dependency Windows app that watches and automatically claims
 ## How PieDrops Uses Microsoft Edge
 PieDrops uses your system's built-in **Microsoft Edge** as a quiet background worker rather than reverse-engineered pure-HTTP bots:
 - **Why a browser is required:** Kick sits behind Cloudflare Bot Management / Turnstile (which blocks plain HTTP scripts), and Twitch regularly rotates internal GraphQL query hashes. Running a real Edge session keeps both platforms working reliably and lets you complete sign-in or verification prompts if needed.
-- **Hidden & out of your way:** Background watch workers are muted at the browser level, kept off-screen, and hidden from the Windows Taskbar and Alt+Tab (you'll only see `msedge.exe` in Task Manager while actively watching or checking drops). You can also **close the Dashboard window anytime** and PieDrops will keep running in the system tray.
+- **Headless & out of your way:** Background watch workers run in Edge's headless mode (`--headless=new`, muted at the browser level) with no desktop window at all—so they never show in the Taskbar/Alt+Tab and never steal focus or interrupt fullscreen games. A visible Edge window only opens when you explicitly click **Sign In** or **Show Browser**, and you can close the Dashboard window anytime while PieDrops keeps running in the system tray.
 - **Isolated & sleeps when idle:** PieDrops uses its own separate Edge profile (`%LOCALAPPDATA%\PieDrops\profiles`) so it never touches your personal Edge tabs, cookies, or history. When none of your priority games have active drops, the background Edge worker closes completely until the next check.
 
 ## Running 24/7 with PM2 (Windows Server)
