@@ -3,6 +3,7 @@
   "version": "1.0.8",
   "description": "PieDrops — Lightweight zero-dependency Windows Twitch & Kick Drops watcher and auto-claimer using system Microsoft Edge.",
   "main": "src/index.js",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/ImmortalPie/PieDrops.git"

@@ -60,5 +60,11 @@ npm test
 ```
 (Runs `node --test tests/*.test.js`.)
 
+## Privacy & Code Signing Policy
+- **Privacy:** PieDrops runs 100% locally on your PC and collects **no** analytics, telemetry, or personal data. Your settings and claim history stay in local `data/settings.json` and your Twitch/Kick browser sessions stay in `%LOCALAPPDATA%\PieDrops\profiles`. The only external services PieDrops connects to are Twitch, Kick, and GitHub Releases (for optional update checks).
+- **Code Signing Policy:** Official Windows binaries (`PieDrops.exe` and `PieDrops-Setup.exe`) are built reproducibly on GitHub-hosted Windows runners via [`.github/workflows/release.yml`](.github/workflows/release.yml). Free open-source code signing is provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (pending/upon approval).
+  - **Team roles:** Maintainer, committer, reviewer, and release approver: `ImmortalPie`.
+- **License:** Released under the [MIT License](LICENSE).
+
 ---
 *Note: Built with AI assistance.*

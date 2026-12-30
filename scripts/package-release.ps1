@@ -1,7 +1,9 @@
 param(
   [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
   [string]$OutputZip = "",
-  [string]$NodeExe = ""
+  [string]$NodeExe = "",
+  [switch]$OnlyLauncher,
+  [string]$SignedLauncherExe = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +52,7 @@ try {
   $allowFiles = @(
     "package.json",
     "README.md",
+    "LICENSE",
     "Start PieDrops.bat",
     "Start PieDrops (Silent).vbs",
     "Open Dashboard.bat"
@@ -98,8 +101,13 @@ using System.Reflection;
     "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe"
   )
   $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if ($csc -and (Test-Path $launcherCs)) {
-    $outExe = Join-Path $staging "PieDrops.exe"
+  if ($SignedLauncherExe) {
+    if (-not (Test-Path $SignedLauncherExe)) {
+      throw "SignedLauncherExe not found: $SignedLauncherExe"
+    }
+    Copy-Item -Path $SignedLauncherExe -Destination (Join-Path $staging "PieDrops.exe") -Force
+  } elseif ($csc -and (Test-Path $launcherCs)) {
+    $outExe = if ($OnlyLauncher) { Join-Path $distDir "PieDrops.exe" } else { Join-Path $staging "PieDrops.exe" }
     $cscArgs = @("/nologo", "/target:winexe", "/optimize+", "/reference:System.Windows.Forms.dll", "/out:$outExe")
     if (Test-Path $iconFile) {
       $cscArgs += "/win32icon:$iconFile"
@@ -110,6 +118,13 @@ using System.Reflection;
     if ($LASTEXITCODE -ne 0) {
       throw "csc.exe failed to compile PieDrops.exe"
     }
+    if ($OnlyLauncher) {
+      $launcherInfo = Get-Item $outExe
+      Write-Host ("Built launcher: {0} ({1:N2} KB)" -f $launcherInfo.FullName, ($launcherInfo.Length / 1KB))
+      return
+    }
+  } elseif ($OnlyLauncher) {
+    throw "csc.exe not found; cannot build PieDrops.exe"
   }
 
   # Sanity check: ensure no personal data folders or secrets slipped in
