@@ -31,14 +31,24 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Check SignPath configuration
+        id: signpath-check
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        shell: pwsh
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID))
+          "enabled=$($enabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       # ── Path A: Signed build via SignPath Foundation (runs once secrets are configured) ──
       - name: Build unsigned PieDrops.exe launcher
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -OnlyLauncher
 
       - name: Upload unsigned PieDrops.exe artifact
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         id: upload-unsigned-launcher
         uses: actions/upload-artifact@v4
         with:
@@ -47,7 +57,7 @@ jobs:
           if-no-files-found: error
 
       - name: Sign PieDrops.exe with SignPath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -59,7 +69,7 @@ jobs:
           output-artifact-directory: signed-launcher
 
       - name: Package PieDrops-Portable.zip and unsigned PieDrops-Setup.exe with signed launcher
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $signedExe = Get-ChildItem -Path .\signed-launcher -Filter 'PieDrops.exe' -Recurse | Select-Object -First 1
@@ -67,7 +77,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -SignedLauncherExe $signedExe.FullName
 
       - name: Upload unsigned PieDrops-Setup.exe artifact
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         id: upload-unsigned-setup
         uses: actions/upload-artifact@v4
         with:
@@ -76,7 +86,7 @@ jobs:
           if-no-files-found: error
 
       - name: Sign PieDrops-Setup.exe with SignPath
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -88,7 +98,7 @@ jobs:
           output-artifact-directory: signed-setup
 
       - name: Replace Setup EXE with signed binary
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' && secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+        if: steps.signpath-check.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $signedSetup = Get-ChildItem -Path .\signed-setup -Filter 'PieDrops-Setup.exe' -Recurse | Select-Object -First 1
@@ -97,7 +107,7 @@ jobs:
 
       # ── Path B: Unsigned build fallback (before SignPath approval/secrets are added) ──
       - name: Build release artifacts (unsigned)
-        if: ${{ secrets.SIGNPATH_API_TOKEN == '' || secrets.SIGNPATH_ORGANIZATION_ID == '' }}
+        if: steps.signpath-check.outputs.enabled != 'true'
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 
