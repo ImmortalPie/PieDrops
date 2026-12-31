@@ -103,6 +103,47 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function isSafeHttpUrl(url) {
+  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
+
+function isGenericDropName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  return /^(?:(?:drop|tier|reward)\s*(?:#?\d+|\(\d+m\))|(?:twitch|kick)\s+drop|drop\s+reward)$/i.test(s);
+}
+
+function buildClaimedMediaLookup() {
+  const byCanonicalId = new Map();
+  const providers = state.data?.providers || {};
+  for (const [providerId, provider] of Object.entries(providers)) {
+    const allDropLists = [
+      ...(Array.isArray(provider?.campaigns) ? provider.campaigns.map((c) => c?.drops) : []),
+      provider?.currentWatch?.drops,
+    ];
+    for (const drops of allDropLists) {
+      if (!Array.isArray(drops)) continue;
+      for (const drop of drops) {
+        if (!drop) continue;
+        const info = {
+          name: !isGenericDropName(drop.name) ? drop.name : null,
+          imageUrl: isSafeHttpUrl(drop.imageUrl) ? drop.imageUrl : null,
+        };
+        if (!info.name && !info.imageUrl) continue;
+        for (const bid of drop.benefitIds || []) {
+          const key = `${providerId}-${bid}`;
+          const prev = byCanonicalId.get(key);
+          byCanonicalId.set(key, {
+            name: info.name || prev?.name || null,
+            imageUrl: info.imageUrl || prev?.imageUrl || null,
+          });
+        }
+      }
+    }
+  }
+  return byCanonicalId;
+}
+
 async function api(url, options = {}) {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -540,26 +581,34 @@ function renderWatchCard() {
     : '';
   const dropsHtml = (w.drops || []).length
     ? `<div class="drop-rows">${w.drops
-        .map(
-          (d) => `
+        .map((d) => {
+          const thumb = isSafeHttpUrl(d.imageUrl)
+            ? `<img class="drop-thumb" src="${escapeHtml(d.imageUrl)}" alt="" loading="lazy" onerror="this.classList.add('hidden')" />`
+            : '';
+          return `
         <div class="drop-row">
-          <div class="drop-row-head">
-            <span><strong>${escapeHtml(d.name)}</strong></span>
-            <span class="muted">${
-              d.isClaimed
-                ? 'Claimed'
-                : d.canClaim
-                  ? 'Ready to claim'
-                  : d.isTimeBased === false || d.requiredMinutes <= 0
-                    ? 'Event / Non-time drop'
-                    : `${d.currentMinutes} / ${d.requiredMinutes} min (${d.percent}%)`
-            }</span>
+          <div class="drop-row-body">
+            ${thumb}
+            <div class="drop-row-main">
+              <div class="drop-row-head">
+                <span class="drop-name"><strong>${escapeHtml(d.name)}</strong></span>
+                <span class="muted">${
+                  d.isClaimed
+                    ? 'Claimed'
+                    : d.canClaim
+                      ? 'Ready to claim'
+                      : d.isTimeBased === false || d.requiredMinutes <= 0
+                        ? 'Event / Non-time drop'
+                        : `${d.currentMinutes} / ${d.requiredMinutes} min (${d.percent}%)`
+                }</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill ${d.isClaimed ? 'claimed' : ''}" style="width:${d.percent}%"></div>
+              </div>
+            </div>
           </div>
-          <div class="progress-track">
-            <div class="progress-fill ${d.isClaimed ? 'claimed' : ''}" style="width:${d.percent}%"></div>
-          </div>
-        </div>`
-        )
+        </div>`;
+        })
         .join('')}</div>`
     : '<p class="muted">Watching stream — drop progress will update on the next inventory check.</p>';
 
@@ -603,10 +652,13 @@ function renderCampaigns() {
   const priorityGames = state.data.settings.priorityGames || [];
   const priorityNormSet = new Set(priorityGames.map((g) => normalizeName(g.name)));
   const priorityRankMap = new Map(priorityGames.map((g, idx) => [normalizeName(g.name), idx]));
-  const allCampaigns = (provider.campaigns || []).filter((c) => !isCampaignFinished(c));
   const query = state.campaignSearch.trim().toLowerCase();
   const watchingCampaignId = provider.currentWatch?.campaignId || null;
   const watchingGameNorm = normalizeName(provider.currentWatch?.gameName || '');
+  // Exclude the currently watched campaign since it is already shown in full at the top
+  const allCampaigns = (provider.campaigns || []).filter(
+    (c) => !isCampaignFinished(c) && (!watchingCampaignId || c.id !== watchingCampaignId)
+  );
 
   const filtered = allCampaigns.filter((c) => {
     if (state.campaignFilter === 'matching' && !priorityNormSet.has(normalizeName(c.gameName))) {
@@ -619,13 +671,9 @@ function renderCampaigns() {
     return true;
   });
 
-  // Sort: 1) currently watched campaign, 2) active before upcoming, 3) same game as watched,
-  // 4) priority game list order, 5) watch progress (active) or soonest start (upcoming), 6) alphabetical.
+  // Sort: 1) active before upcoming, 2) same game as watched,
+  // 3) priority game list order, 4) watch progress (active) or soonest start (upcoming), 5) alphabetical.
   filtered.sort((a, b) => {
-    const aWatching = a.id === watchingCampaignId ? 0 : 1;
-    const bWatching = b.id === watchingCampaignId ? 0 : 1;
-    if (aWatching !== bWatching) return aWatching - bWatching;
-
     const aUpcoming = a.isUpcoming ? 1 : 0;
     const bUpcoming = b.isUpcoming ? 1 : 0;
     if (aUpcoming !== bUpcoming) return aUpcoming - bUpcoming;
@@ -665,22 +713,21 @@ function renderCampaigns() {
 
   if (filtered.length === 0) {
     const hint =
-      state.campaignFilter === 'matching' && allCampaigns.length > 0
-        ? 'All active drops for your priority games are finished (check Claimed History on the right) or none are live yet. Switch to <strong>All Campaigns</strong> to browse.'
-        : 'No active or upcoming campaigns found.';
+      state.campaignFilter === 'matching' && !query && watchingCampaignId
+        ? 'Your active campaign is currently being watched above. No other active or upcoming campaigns for your priority games right now. Switch to <strong>All Campaigns</strong> to browse.'
+        : state.campaignFilter === 'matching' && allCampaigns.length > 0
+          ? 'All active drops for your priority games are finished (check Claimed History on the right) or none are live yet. Switch to <strong>All Campaigns</strong> to browse.'
+          : 'No other active or upcoming campaigns found.';
     els.campaignsList.innerHTML = `<div class="empty-state">${hint}</div>`;
     return;
   }
 
   els.campaignsList.innerHTML = filtered
     .map((c) => {
-      const isWatching = c.id === watchingCampaignId;
       const inPriority = priorityNormSet.has(normalizeName(c.gameName));
-      const statusBadge = isWatching
-        ? '<span class="tag tag-green">Now Watching</span>'
-        : c.isUpcoming
-          ? '<span class="tag tag-upcoming">Upcoming</span>'
-          : '';
+      const statusBadge = c.isUpcoming
+        ? '<span class="tag tag-upcoming">Upcoming</span>'
+        : '';
       const linkBadge =
         c.isAccountConnected === true
           ? '<span class="tag tag-green">Account Linked</span>'
@@ -698,24 +745,32 @@ function renderCampaigns() {
 
       const dropsSummary = visibleDrops.length
         ? `<div class="drop-rows">${visibleDrops
-            .map(
-              (d) => `
+            .map((d) => {
+              const thumb = isSafeHttpUrl(d.imageUrl)
+                ? `<img class="drop-thumb drop-thumb-sm" src="${escapeHtml(d.imageUrl)}" alt="" loading="lazy" onerror="this.classList.add('hidden')" />`
+                : '';
+              return `
             <div class="drop-row">
-              <div class="drop-row-head">
-                <span>${escapeHtml(d.name)}</span>
-                <span class="muted">${
-                  d.isClaimed
-                    ? 'Claimed'
-                    : d.isTimeBased === false || d.requiredMinutes <= 0
-                      ? 'Non-time drop'
-                      : `${d.currentMinutes}/${d.requiredMinutes}m (${d.percent}%)`
-                }</span>
+              <div class="drop-row-body">
+                ${thumb}
+                <div class="drop-row-main">
+                  <div class="drop-row-head">
+                    <span class="drop-name">${escapeHtml(d.name)}</span>
+                    <span class="muted">${
+                      d.isClaimed
+                        ? 'Claimed'
+                        : d.isTimeBased === false || d.requiredMinutes <= 0
+                          ? 'Non-time drop'
+                          : `${d.currentMinutes}/${d.requiredMinutes}m (${d.percent}%)`
+                    }</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill ${d.isClaimed ? 'claimed' : ''}" style="width:${d.percent}%"></div>
+                  </div>
+                </div>
               </div>
-              <div class="progress-track">
-                <div class="progress-fill ${d.isClaimed ? 'claimed' : ''}" style="width:${d.percent}%"></div>
-              </div>
-            </div>`
-            )
+            </div>`;
+            })
             .join('')}</div>`
         : c.isUpcoming
           ? '<div class="muted">Upcoming campaign — drops will unlock when this event starts.</div>'
@@ -731,7 +786,7 @@ function renderCampaigns() {
         : '';
 
       return `
-        <div class="campaign-item ${isWatching ? 'is-active-watch' : ''} ${c.isUpcoming ? 'is-upcoming' : ''}">
+        <div class="campaign-item ${c.isUpcoming ? 'is-upcoming' : ''}">
           <div class="campaign-item-head">
             <div>
               <div class="campaign-game">${escapeHtml(c.gameName)}</div>
@@ -873,15 +928,30 @@ function renderClaimedHistory() {
     return;
   }
 
+  const mediaLookup = buildClaimedMediaLookup();
+
   els.claimedList.innerHTML = visibleClaimed
     .slice(0, 50)
-    .map(
-      (c) => `
+    .map((c) => {
+      const matched = c.id ? mediaLookup.get(c.id) : null;
+      const imgUrl = isSafeHttpUrl(c.imageUrl) ? c.imageUrl : matched?.imageUrl || null;
+      const displayName =
+        (!isGenericDropName(c.dropName) ? c.dropName : matched?.name) || c.dropName;
+      const thumb = imgUrl
+        ? `<img class="claimed-thumb" src="${escapeHtml(imgUrl)}" alt="" loading="lazy" onerror="this.classList.add('hidden')" />`
+        : '';
+      return `
       <div class="claimed-item">
-        <span><strong>${escapeHtml(c.dropName)}</strong> <span class="muted">(${escapeHtml(c.gameName)})</span></span>
-        <span class="muted">${escapeHtml(formatClaimedTime(c.claimedAt))}</span>
-      </div>`
-    )
+        <div class="claimed-item-main">
+          ${thumb}
+          <div class="claimed-item-text">
+            <strong>${escapeHtml(displayName)}</strong>
+            <span class="muted">(${escapeHtml(c.gameName)})</span>
+          </div>
+        </div>
+        <span class="muted claimed-time">${escapeHtml(formatClaimedTime(c.claimedAt))}</span>
+      </div>`;
+    })
     .join('');
 }
 

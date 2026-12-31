@@ -291,6 +291,40 @@ body {
   padding: 9px 11px;
 }
 
+.drop-row-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drop-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.drop-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  object-fit: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.drop-thumb-sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.drop-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .drop-row-head {
   display: flex;
   justify-content: space-between;
@@ -533,6 +567,7 @@ body {
 
 .claimed-item {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 7px 10px;
@@ -540,6 +575,34 @@ body {
   background: var(--bg);
   border: 1px solid var(--border);
   font-size: 12px;
+}
+
+.claimed-item-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.claimed-item-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.claimed-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: contain;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 2px;
+  flex-shrink: 0;
+}
+
+.claimed-time {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .log-container {

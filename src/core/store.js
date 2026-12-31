@@ -3,7 +3,24 @@
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { ensureDir, SETTINGS_PATH } = require('./paths');
+const { ensureDir, SETTINGS_PATH, migrateLegacySettingsFile } = require('./paths');
+
+function isGenericDropName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  return /^(?:(?:drop|tier|reward)\s*(?:#?\d+|\(\d+m\))|(?:twitch|kick)\s+drop|drop\s+reward)$/i.test(s);
+}
+
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback wait
+    }
+  }
+}
 
 const DEFAULT_SETTINGS = {
   port: 47821,
@@ -53,45 +70,142 @@ class Store extends EventEmitter {
   constructor(filePath = SETTINGS_PATH) {
     super();
     this.filePath = filePath;
+    if (this.filePath === SETTINGS_PATH) {
+      migrateLegacySettingsFile();
+    }
     this.data = this._load();
+  }
+
+  _readJsonWithRetry(filePath, attempts = 3) {
+    for (let i = 0; i < attempts; i++) {
+      let raw;
+      try {
+        raw = fs.readFileSync(filePath, 'utf8');
+      } catch (err) {
+        const transient = err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES');
+        if (transient && i + 1 < attempts) {
+          sleepSync(50);
+          continue;
+        }
+        return { ok: false, isParseError: false, err };
+      }
+
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') {
+          return { ok: false, isParseError: true, err: new Error('Settings JSON root is not an object') };
+        }
+        return { ok: true, data: parsed };
+      } catch (err) {
+        return { ok: false, isParseError: true, err };
+      }
+    }
+    return { ok: false, isParseError: false, err: new Error('Failed to read settings file') };
+  }
+
+  _normalizeLoadedSettings(parsed) {
+    const merged = {
+      ...structuredClone(DEFAULT_SETTINGS),
+      ...parsed,
+    };
+    merged.priorityGames = Array.isArray(parsed.priorityGames)
+      ? parsed.priorityGames.map(normalizeGameEntry).filter(Boolean)
+      : [];
+    const rawClaimed = Array.isArray(parsed.claimedHistory) ? parsed.claimedHistory : [];
+    merged.claimedHistory = this._dedupeClaimedHistory(rawClaimed);
+    return { merged, changed: merged.claimedHistory.length !== rawClaimed.length };
   }
 
   _load() {
     ensureDir(path.dirname(this.filePath));
+    const bakPath = `${this.filePath}.bak`;
+
     if (!fs.existsSync(this.filePath)) {
+      if (fs.existsSync(bakPath)) {
+        const bakRes = this._readJsonWithRetry(bakPath, 1);
+        if (bakRes.ok) {
+          const { merged } = this._normalizeLoadedSettings(bakRes.data);
+          this._writeAtomic(merged);
+          return merged;
+        }
+      }
       const initial = structuredClone(DEFAULT_SETTINGS);
       this._writeAtomic(initial);
       return initial;
     }
 
-    try {
-      const raw = fs.readFileSync(this.filePath, 'utf8');
-      const parsed = JSON.parse(raw);
-      const merged = {
-        ...structuredClone(DEFAULT_SETTINGS),
-        ...parsed,
-      };
-      merged.priorityGames = Array.isArray(parsed.priorityGames)
-        ? parsed.priorityGames.map(normalizeGameEntry).filter(Boolean)
-        : [];
-      const rawClaimed = Array.isArray(parsed.claimedHistory) ? parsed.claimedHistory : [];
-      merged.claimedHistory = this._dedupeClaimedHistory(rawClaimed);
-      if (merged.claimedHistory.length !== rawClaimed.length) {
+    const res = this._readJsonWithRetry(this.filePath, 3);
+    if (res.ok) {
+      const { merged, changed } = this._normalizeLoadedSettings(res.data);
+      if (changed) {
         this._writeAtomic(merged);
       }
       return merged;
-    } catch {
-      const fallback = structuredClone(DEFAULT_SETTINGS);
-      this._writeAtomic(fallback);
-      return fallback;
     }
+
+    // Attempt recovery from .bak before resetting
+    if (fs.existsSync(bakPath)) {
+      const bakRes = this._readJsonWithRetry(bakPath, 1);
+      if (bakRes.ok) {
+        const { merged } = this._normalizeLoadedSettings(bakRes.data);
+        if (res.isParseError) {
+          try {
+            fs.copyFileSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+          } catch {
+            // ignore backup errors
+          }
+          this._writeAtomic(merged);
+        }
+        return merged;
+      }
+    }
+
+    // Only replace on disk if the file is genuinely corrupt JSON (never overwrite on lock/permission errors)
+    const fallback = structuredClone(DEFAULT_SETTINGS);
+    if (res.isParseError) {
+      try {
+        fs.copyFileSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`);
+      } catch {
+        // ignore backup errors
+      }
+      this._writeAtomic(fallback);
+    }
+    return fallback;
   }
 
   _writeAtomic(data) {
     ensureDir(path.dirname(this.filePath));
-    const tmpPath = `${this.filePath}.tmp`;
+    if (fs.existsSync(this.filePath)) {
+      try {
+        const stat = fs.statSync(this.filePath);
+        if (stat.size > 2) {
+          fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
+        }
+      } catch {
+        // ignore best-effort backup errors
+      }
+    }
+
+    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmpPath, this.filePath);
+    for (let i = 0; i < 3; i++) {
+      try {
+        fs.renameSync(tmpPath, this.filePath);
+        return;
+      } catch (err) {
+        const transient = err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'EACCES');
+        if (transient && i < 2) {
+          sleepSync(50);
+          continue;
+        }
+        try {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    }
   }
 
   save() {
@@ -269,8 +383,14 @@ class Store extends EventEmitter {
         if (!this._isCanonicalClaimId(existing.id) && this._isCanonicalClaimId(raw.id)) {
           existing.id = raw.id;
         }
+        if (isGenericDropName(existing.dropName) && !isGenericDropName(raw.dropName)) {
+          existing.dropName = raw.dropName;
+        }
         if (!existing.campaignName && raw.campaignName) {
           existing.campaignName = raw.campaignName;
+        }
+        if (!existing.imageUrl && raw.imageUrl) {
+          existing.imageUrl = raw.imageUrl;
         }
       }
     }
@@ -285,6 +405,7 @@ class Store extends EventEmitter {
       gameName: claim.gameName || 'Unknown Game',
       campaignName: claim.campaignName || '',
       dropName: claim.dropName || 'Drop Reward',
+      imageUrl: claim.imageUrl || null,
       claimedAt: claim.claimedAt || new Date().toISOString(),
     };
 
@@ -311,6 +432,7 @@ class Store extends EventEmitter {
         gameName: raw.gameName || 'Twitch',
         campaignName: raw.campaignName || '',
         dropName: raw.dropName,
+        imageUrl: raw.imageUrl || null,
         claimedAt: raw.claimedAt || new Date().toISOString(),
       };
 
@@ -322,10 +444,14 @@ class Store extends EventEmitter {
         this.data.claimedHistory.push(entry);
         changed = true;
       } else {
-        // Enrich gameName / campaignName / canonical Twitch id if needed
+        // Enrich gameName / campaignName / dropName / imageUrl / canonical Twitch id if needed
         const existing = this.data.claimedHistory[existingIdx];
         if (!this._isCanonicalClaimId(existing.id) && this._isCanonicalClaimId(entry.id)) {
           existing.id = entry.id;
+          changed = true;
+        }
+        if (isGenericDropName(existing.dropName) && !isGenericDropName(entry.dropName)) {
+          existing.dropName = entry.dropName;
           changed = true;
         }
         if (
@@ -338,6 +464,10 @@ class Store extends EventEmitter {
         }
         if (!existing.campaignName && entry.campaignName) {
           existing.campaignName = entry.campaignName;
+          changed = true;
+        }
+        if (!existing.imageUrl && entry.imageUrl) {
+          existing.imageUrl = entry.imageUrl;
           changed = true;
         }
       }

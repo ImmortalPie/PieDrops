@@ -8,7 +8,13 @@ const { Store } = require('./core/store');
 const { Scheduler } = require('./core/scheduler');
 const { findBrowserExecutable } = require('./core/browserFinder');
 const { markProfileCleanExit } = require('./core/browserSession');
-const { getDashboardProfileDir, migrateLegacyRuntimeDir, SCRIPTS_DIR } = require('./core/paths');
+const {
+  getDashboardProfileDir,
+  migrateLegacyRuntimeDir,
+  migrateLegacySettingsFile,
+  SCRIPTS_DIR,
+  SETTINGS_PATH,
+} = require('./core/paths');
 const { UpdateChecker } = require('./core/updater');
 const { createProviders } = require('./providers/registry');
 const { DashboardServer } = require('./server/httpServer');
@@ -91,23 +97,40 @@ async function isAlreadyRunning(port) {
   }
 }
 
+function readStartupPrefsReadOnly(filePath = SETTINGS_PATH) {
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 async function main() {
   migrateLegacyRuntimeDir();
+  migrateLegacySettingsFile();
   const logger = new Logger();
-  const store = new Store();
-  const settings = store.getSnapshot();
-  const port = Number(process.env.PIEDROPS_PORT || process.env.DROPS_MINER_PORT || settings.port || 47821);
-  const dashboardUrl = `http://127.0.0.1:${port}`;
-  const suppressStartupUi = isAutoStartup && settings.startMinimizedToTray !== false;
 
-  // If PieDrops is already running in the background, just open its dashboard!
-  if (await isAlreadyRunning(port)) {
-    logger.info('app', `PieDrops is already running at ${dashboardUrl}. Opening dashboard...`);
-    if (!noUi && !suppressStartupUi) {
-      openDashboardWindow(dashboardUrl, logger);
+  // Check if PieDrops is already running BEFORE instantiating Store (never touch settings.json from a second launch)
+  const preflight = readStartupPrefsReadOnly();
+  const preflightPort = Number(
+    process.env.PIEDROPS_PORT || process.env.DROPS_MINER_PORT || preflight.port || 47821
+  );
+  const preflightSuppressUi = isAutoStartup && preflight.startMinimizedToTray !== false;
+  if (await isAlreadyRunning(preflightPort)) {
+    const runningUrl = `http://127.0.0.1:${preflightPort}`;
+    logger.info('app', `PieDrops is already running at ${runningUrl}. Opening dashboard...`);
+    if (!noUi && !preflightSuppressUi) {
+      openDashboardWindow(runningUrl, logger);
     }
     return;
   }
+
+  const store = new Store();
+  const settings = store.getSnapshot();
+  const port = Number(process.env.PIEDROPS_PORT || process.env.DROPS_MINER_PORT || settings.port || 47821);
+  const suppressStartupUi = isAutoStartup && settings.startMinimizedToTray !== false;
 
   const providers = createProviders({ logger });
   const scheduler = new Scheduler({ providers, store, logger });

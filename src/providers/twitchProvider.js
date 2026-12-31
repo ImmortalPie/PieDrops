@@ -318,6 +318,7 @@ class TwitchProvider extends BaseProvider {
                   dropName: drop.name,
                   gameName: camp.gameName,
                   campaignName: camp.name,
+                  imageUrl: drop.imageUrl || null,
                 });
               }
             }
@@ -352,6 +353,7 @@ class TwitchProvider extends BaseProvider {
                   dropName: item.dropName,
                   gameName: item.gameName,
                   campaignName: item.campaignName,
+                  imageUrl: item.imageUrl || null,
                 });
               }
             }
@@ -656,6 +658,7 @@ class TwitchProvider extends BaseProvider {
         return {
           dropName: cardLines[0] || (!isBoilerplate(imgAlt) ? imgAlt : ''),
           gameName: gameName || cardLines[1] || '',
+          imageUrl: card?.querySelector('img')?.src || null,
         };
       };
 
@@ -697,6 +700,7 @@ class TwitchProvider extends BaseProvider {
           dropName: gqlMatch.dropName,
           gameName: gqlMatch.gameName,
           campaignName: gqlMatch.campaignName,
+          imageUrl: gqlMatch.imageUrl || domItem.imageUrl || null,
         };
       }
 
@@ -704,6 +708,7 @@ class TwitchProvider extends BaseProvider {
         dropName: domItem.dropName || 'Twitch Drop',
         gameName: domItem.gameName || this.currentWatch?.gameName || 'Twitch',
         campaignName: this.currentWatch?.campaignName || '',
+        imageUrl: domItem.imageUrl || null,
       };
     });
   }

@@ -20,6 +20,8 @@ const LOCAL_APP_DATA =
 const LEGACY_RUNTIME_DIR = path.join(LOCAL_APP_DATA, 'DropsMiner');
 const RUNTIME_DIR = path.join(LOCAL_APP_DATA, 'PieDrops');
 const PROFILES_DIR = path.join(RUNTIME_DIR, 'profiles');
+const LEGACY_SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
+const SETTINGS_PATH = path.join(RUNTIME_DIR, 'settings.json');
 
 function ensureDir(dirPath) {
   fs.mkdirSync(dirPath, { recursive: true });
@@ -41,6 +43,25 @@ function migrateLegacyRuntimeDir(
       fs.cpSync(legacyRuntimeDir, runtimeDir, { recursive: true });
       return true;
     }
+  } catch {
+    return false;
+  }
+}
+
+function migrateLegacySettingsFile(
+  targetPath = SETTINGS_PATH,
+  legacyPath = LEGACY_SETTINGS_PATH
+) {
+  try {
+    if (targetPath === SETTINGS_PATH) {
+      migrateLegacyRuntimeDir();
+    }
+    if (fs.existsSync(targetPath) || !fs.existsSync(legacyPath)) {
+      return false;
+    }
+    ensureDir(path.dirname(targetPath));
+    fs.copyFileSync(legacyPath, targetPath);
+    return true;
   } catch {
     return false;
   }
@@ -68,9 +89,11 @@ module.exports = {
   PROFILES_DIR,
   APP_ICON_PATH: path.join(ASSETS_DIR, 'piedrops.ico'),
   PROVIDERS_CONFIG_PATH: path.join(CONFIG_DIR, 'providers.json'),
-  SETTINGS_PATH: path.join(DATA_DIR, 'settings.json'),
+  LEGACY_SETTINGS_PATH,
+  SETTINGS_PATH,
   ensureDir,
   migrateLegacyRuntimeDir,
+  migrateLegacySettingsFile,
   getProfileDir,
   getDashboardProfileDir,
 };

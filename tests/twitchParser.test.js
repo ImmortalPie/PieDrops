@@ -270,3 +270,111 @@ test('extractClaimedBacklogFromGqlPayload parses gameEventDropsConnection edges 
   assert.equal(finalized[1].dropName, 'Black Widow Costume');
   assert.equal(finalized[1].gameName, 'Marvel Rivals');
 });
+
+test('normalizeTimeBasedDrop prefers benefit reward name over generic Drop N label and preserves imageUrl in backlog', () => {
+  const futureEnd = new Date(Date.now() + 86_400_000).toISOString();
+  const pastStart = new Date(Date.now() - 3_600_000).toISOString();
+  const map = new Map();
+
+  // First sync has generic "Drop 1" with real benefit name & image
+  extractCampaignsFromGqlPayload(
+    [
+      {
+        data: {
+          currentUser: {
+            inventory: {
+              dropCampaignsInProgress: [
+                {
+                  id: 'camp-eft',
+                  name: 'Winter Drops Day 5',
+                  status: 'ACTIVE',
+                  startAt: pastStart,
+                  endAt: futureEnd,
+                  game: { displayName: 'Escape from Tarkov', slug: 'escape-from-tarkov' },
+                  timeBasedDrops: [
+                    {
+                      id: 'd1',
+                      name: 'Drop 1',
+                      requiredMinutesWatched: 60,
+                      benefitEdges: [
+                        {
+                          benefit: {
+                            id: 'ben-common',
+                            name: 'Common',
+                            imageAssetURL: 'https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/common.png',
+                          },
+                        },
+                      ],
+                      self: { currentMinutesWatched: 30, isClaimed: false },
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+    map
+  );
+
+  // Subsequent overview sync with generic "Drop 1" and no benefitEdges must NOT clobber "Common"
+  extractCampaignsFromGqlPayload(
+    [
+      {
+        data: {
+          currentUser: {
+            dropCampaigns: [
+              {
+                id: 'camp-eft',
+                name: 'Winter Drops Day 5',
+                status: 'ACTIVE',
+                startAt: pastStart,
+                endAt: futureEnd,
+                game: { displayName: 'Escape from Tarkov', slug: 'escape-from-tarkov' },
+                timeBasedDrops: [{ id: 'd1', name: 'Drop 1', requiredMinutesWatched: 60 }],
+              },
+            ],
+          },
+        },
+      },
+    ],
+    map
+  );
+
+  const drop = map.get('camp-eft').drops[0];
+  assert.equal(drop.name, 'Common');
+  assert.equal(drop.imageUrl, 'https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/common.png');
+
+  const backlogMap = new Map();
+  extractClaimedBacklogFromGqlPayload(
+    [
+      {
+        data: {
+          currentUser: {
+            inventory: {
+              gameEventDropsConnection: {
+                edges: [
+                  {
+                    node: {
+                      id: 'ben-common',
+                      name: 'Common',
+                      imageURL: 'https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/common.png',
+                      lastAwardedAt: '2026-12-31T16:05:00Z',
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ],
+    backlogMap
+  );
+
+  const finalized = finalizeClaimedBacklog(backlogMap, map, 20);
+  assert.equal(finalized[0].dropName, 'Common');
+  assert.equal(finalized[0].gameName, 'Escape from Tarkov');
+  assert.equal(finalized[0].imageUrl, 'https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/common.png');
+});

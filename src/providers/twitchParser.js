@@ -24,6 +24,12 @@ function matchesGameName(campaignGameName, priorityGameName) {
   return a === b;
 }
 
+function isGenericDropName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  return /^(?:(?:drop|tier|reward)\s*(?:#?\d+|\(\d+m\))|(?:twitch|kick)\s+drop|drop\s+reward)$/i.test(s);
+}
+
 function normalizeTimeBasedDrop(rawDrop) {
   if (!rawDrop || typeof rawDrop !== 'object') return null;
 
@@ -44,17 +50,23 @@ function normalizeTimeBasedDrop(rawDrop) {
     : [];
 
   const benefitNames = Array.isArray(rawDrop.benefitEdges)
-    ? rawDrop.benefitEdges
-        .map((edge) => edge?.benefit?.name)
-        .filter(Boolean)
+    ? Array.from(
+        new Set(
+          rawDrop.benefitEdges
+            .map((edge) => String(edge?.benefit?.name || '').trim())
+            .filter(Boolean)
+        )
+      )
     : [];
 
   const firstBenefitImage = Array.isArray(rawDrop.benefitEdges)
     ? rawDrop.benefitEdges.find((e) => e?.benefit?.imageAssetURL)?.benefit?.imageAssetURL || null
     : null;
 
-  const explicitName = rawDrop.name || benefitNames.join(', ');
-  const hasExactName = Boolean(explicitName);
+  const benefitLabel = benefitNames.join(', ');
+  const rawName = String(rawDrop.name || '').trim();
+  const explicitName = benefitLabel || rawName;
+  const hasExactName = Boolean(explicitName) && !isGenericDropName(explicitName);
   const name = explicitName || (isTimeBased ? `Drop (${requiredMinutes}m)` : 'Drop Reward');
   const percent = isClaimed
     ? 100
@@ -424,7 +436,7 @@ function extractClaimedBacklogFromGqlPayload(payload, targetMap = new Map()) {
           gameName,
           campaignName: '',
           accountLink: drop.requiredAccountLink || null,
-          imageUrl: drop.imageURL || null,
+          imageUrl: drop.imageURL || drop.benefit?.imageAssetURL || null,
           claimedAt,
         });
       }
@@ -449,6 +461,7 @@ function finalizeClaimedBacklog(backlogMap, campaignMap, limit = 20) {
           benefitLookup.set(String(bid), {
             gameName: camp.gameName,
             campaignName: camp.name,
+            imageUrl: drop.imageUrl || null,
           });
         }
       }
@@ -464,6 +477,7 @@ function finalizeClaimedBacklog(backlogMap, campaignMap, limit = 20) {
         dropName: entry.dropName,
         gameName: matched?.gameName || entry.gameName || 'Twitch',
         campaignName: matched?.campaignName || entry.campaignName || '',
+        imageUrl: entry.imageUrl || matched?.imageUrl || null,
         claimedAt: entry.claimedAt,
       };
     })
@@ -662,6 +676,7 @@ module.exports = {
   normalizeGameName,
   slugifyGameName,
   matchesGameName,
+  isGenericDropName,
   normalizeTimeBasedDrop,
   normalizeCampaign,
   extractCampaignsFromGqlPayload,

@@ -20,8 +20,7 @@ A lightweight, zero-dependency Windows app that watches and automatically claims
 - **Self-healable config:** All Twitch and Kick URLs, API templates, and DOM selectors live in [`config/providers.json`](config/providers.json).
 - **Zero `node_modules`:** Built on Node.js 22+ built-in WebSocket, Fetch, and HTTP modules.
 - **Clean local storage:**
-  - Settings & claimed drop history are stored in `data/settings.json`.
-  - Edge browser profiles & login sessions are stored in `%LOCALAPPDATA%\PieDrops\profiles` so the app folder stays small and cloud-sync safe.
+  - Settings, priority games, claimed drop history, and Edge browser profiles/sessions are stored in `%LOCALAPPDATA%\PieDrops` (`settings.json` and `profiles/`) so updates/reinstalls keep your data and the app folder stays clean.
 
 ## Quick Start
 1. Download and run **`PieDrops-Setup.exe`** from the [Releases](https://github.com/ImmortalPie/PieDrops/releases/latest) page (installs to `%LOCALAPPDATA%\Programs\PieDrops` and creates Start Menu/Desktop shortcuts).
@@ -61,7 +60,7 @@ npm test
 (Runs `node --test tests/*.test.js`.)
 
 ## Privacy & Code Signing Policy
-- **Privacy:** PieDrops runs 100% locally on your PC and collects **no** analytics, telemetry, or personal data. Your settings and claim history stay in local `data/settings.json` and your Twitch/Kick browser sessions stay in `%LOCALAPPDATA%\PieDrops\profiles`. The only external services PieDrops connects to are Twitch, Kick, and GitHub Releases (for optional update checks).
+- **Privacy:** PieDrops runs 100% locally on your PC and collects **no** analytics, telemetry, or personal data. Your settings, claim history, and Twitch/Kick browser sessions stay locally in `%LOCALAPPDATA%\PieDrops`. The only external services PieDrops connects to are Twitch, Kick, and GitHub Releases (for optional update checks).
 - **Code Signing Policy:** Official Windows binaries (`PieDrops.exe` and `PieDrops-Setup.exe`) are built reproducibly on GitHub-hosted Windows runners via [`.github/workflows/release.yml`](.github/workflows/release.yml). Free open-source code signing is provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (pending/upon approval).
   - **Team roles:** Maintainer, committer, reviewer, and release approver: `ImmortalPie`.
 - **License:** Released under the [MIT License](LICENSE).

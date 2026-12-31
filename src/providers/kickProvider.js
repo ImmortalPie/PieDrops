@@ -382,6 +382,7 @@ class KickProvider extends BaseProvider {
                   dropName: drop.name,
                   gameName: camp.gameName,
                   campaignName: camp.name,
+                  imageUrl: drop.imageUrl || null,
                 });
               }
             }
@@ -513,6 +514,7 @@ class KickProvider extends BaseProvider {
           return {
             dropName: cardLines[0] || (!isBoilerplate(imgAlt) ? imgAlt : ''),
             gameName: gameName || cardLines[1] || '',
+            imageUrl: card?.querySelector('img')?.src || null,
           };
         };
 
@@ -554,6 +556,7 @@ class KickProvider extends BaseProvider {
           dropName: apiMatch.dropName,
           gameName: apiMatch.gameName,
           campaignName: apiMatch.campaignName,
+          imageUrl: apiMatch.imageUrl || domItem.imageUrl || null,
         };
       }
 
@@ -561,6 +564,7 @@ class KickProvider extends BaseProvider {
         dropName: domItem.dropName || 'Kick Drop',
         gameName: domItem.gameName || this.currentWatch?.gameName || 'Kick',
         campaignName: this.currentWatch?.campaignName || '',
+        imageUrl: domItem.imageUrl || null,
       };
     });
   }
