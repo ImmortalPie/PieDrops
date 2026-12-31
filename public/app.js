@@ -5,7 +5,6 @@ const state = {
   selectedProvider: 'twitch',
   campaignFilter: 'matching',
   campaignSearch: '',
-  hideClaimedDrops: localStorage.getItem('dm.hideClaimedDrops') === 'true',
   dismissedUpdateVersion: null,
   shownUpdateModalVersion: null,
   updateInstalling: false,
@@ -34,7 +33,6 @@ const els = {
   previewTimestamp: document.getElementById('previewTimestamp'),
   campaignsSubtitle: document.getElementById('campaignsSubtitle'),
   campaignFilterGroup: document.getElementById('campaignFilterGroup'),
-  toggleClaimedBtn: document.getElementById('toggleClaimedBtn'),
   campaignSearchInput: document.getElementById('campaignSearchInput'),
   campaignsList: document.getElementById('campaignsList'),
   addGameForm: document.getElementById('addGameForm'),
@@ -42,6 +40,7 @@ const els = {
   gameSearchDropdown: document.getElementById('gameSearchDropdown'),
   priorityGamesList: document.getElementById('priorityGamesList'),
   claimedCount: document.getElementById('claimedCount'),
+  claimedWindowLabel: document.getElementById('claimedWindowLabel'),
   claimedList: document.getElementById('claimedList'),
   clearClaimedBtn: document.getElementById('clearClaimedBtn'),
   logContainer: document.getElementById('logContainer'),
@@ -63,6 +62,7 @@ const els = {
   setCheckInterval: document.getElementById('setCheckInterval'),
   setIdleInterval: document.getElementById('setIdleInterval'),
   setQuality: document.getElementById('setQuality'),
+  setClaimedRetentionHours: document.getElementById('setClaimedRetentionHours'),
   appVersionText: document.getElementById('appVersionText'),
   updateCheckStatus: document.getElementById('updateCheckStatus'),
   checkUpdatesBtn: document.getElementById('checkUpdatesBtn'),
@@ -121,6 +121,105 @@ function normalizeName(s) {
     .replace(/[™®©:'"’`\-_.]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function formatCampaignDateTime(isoStr, includeYear = false) {
+  const ms = Date.parse(isoStr || '');
+  if (!Number.isFinite(ms)) return '';
+  const opts = {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  };
+  if (includeYear) opts.year = 'numeric';
+  return new Date(ms).toLocaleString(undefined, opts);
+}
+
+function formatDurationShort(diffMs) {
+  const totalMin = Math.floor(diffMs / 60000);
+  const days = Math.floor(totalMin / (60 * 24));
+  const hours = Math.floor((totalMin % (60 * 24)) / 60);
+  const mins = totalMin % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${Math.max(1, mins)}m`;
+}
+
+function formatTimeRemaining(endIso) {
+  const endMs = Date.parse(endIso || '');
+  if (!Number.isFinite(endMs)) return '';
+  const diffMs = endMs - Date.now();
+  if (diffMs <= 0) return 'Ended';
+  return `${formatDurationShort(diffMs)} left`;
+}
+
+function formatCampaignSchedule(startAt, endAt) {
+  const startMs = Date.parse(startAt || '');
+  const endMs = Date.parse(endAt || '');
+  const hasStart = Number.isFinite(startMs);
+  const hasEnd = Number.isFinite(endMs);
+  if (!hasStart && !hasEnd) return null;
+
+  const now = Date.now();
+  const isUpcoming = hasStart && startMs > now;
+  const nowYear = new Date(now).getFullYear();
+  const startYear = hasStart ? new Date(startMs).getFullYear() : nowYear;
+  const endYear = hasEnd ? new Date(endMs).getFullYear() : nowYear;
+  const includeYear =
+    (hasStart && startYear !== nowYear) ||
+    (hasEnd && endYear !== nowYear) ||
+    (hasStart && hasEnd && startYear !== endYear);
+
+  const startText = hasStart ? formatCampaignDateTime(startAt, includeYear) : '';
+  const endText = hasEnd ? formatCampaignDateTime(endAt, includeYear) : '';
+  const remainingText = isUpcoming
+    ? `Starts in ${formatDurationShort(startMs - now)}`
+    : hasEnd
+      ? formatTimeRemaining(endAt)
+      : '';
+
+  const rangeText =
+    startText && endText
+      ? `${startText} – ${endText}`
+      : startText
+        ? `Starts ${startText}`
+        : `Ends ${endText}`;
+
+  const fullParts = [];
+  if (hasStart) fullParts.push(`Starts: ${new Date(startMs).toLocaleString()}`);
+  if (hasEnd) fullParts.push(`Ends: ${new Date(endMs).toLocaleString()}`);
+
+  return {
+    rangeText,
+    remainingText,
+    isUpcoming,
+    tooltip: fullParts.join(' | '),
+  };
+}
+
+function isCampaignFinished(c) {
+  if (!c) return true;
+  const now = Date.now();
+  const endMs = c.endAt ? Date.parse(c.endAt) : NaN;
+  if (Number.isFinite(endMs) && endMs <= now) return true;
+  if (c.isUpcoming) return false;
+  if (c.completed) return true;
+
+  const drops = Array.isArray(c.drops) ? c.drops : [];
+  if (drops.length === 0) return false;
+  if (drops.every((d) => d.isClaimed)) return true;
+
+  const timeBasedDrops = drops.filter((d) => d.isTimeBased !== false && d.requiredMinutes > 0);
+  if (
+    timeBasedDrops.length > 0 &&
+    timeBasedDrops.every((d) => d.isClaimed) &&
+    !drops.some((d) => d.canClaim)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 function getSelectedProvider() {
@@ -427,6 +526,18 @@ function renderWatchCard() {
   }
 
   const w = provider.currentWatch;
+  const matchedWatchCampaign = (provider.campaigns || []).find((c) => c.id === w.campaignId) || null;
+  const watchSchedule = formatCampaignSchedule(
+    w.campaignStartAt || matchedWatchCampaign?.startAt,
+    w.campaignEndAt || matchedWatchCampaign?.endAt
+  );
+  const watchScheduleHtml = watchSchedule
+    ? `<div class="meta-sub" title="${escapeHtml(watchSchedule.tooltip)}">${escapeHtml(watchSchedule.rangeText)}${
+        watchSchedule.remainingText
+          ? ` <span class="schedule-remaining">&middot; ${escapeHtml(watchSchedule.remainingText)}</span>`
+          : ''
+      }</div>`
+    : '';
   const dropsHtml = (w.drops || []).length
     ? `<div class="drop-rows">${w.drops
         .map(
@@ -471,6 +582,7 @@ function renderWatchCard() {
         <div class="meta-box">
           <div class="meta-label">Campaign</div>
           <div class="meta-value">${escapeHtml(w.campaignName)}</div>
+          ${watchScheduleHtml}
         </div>
       </div>
       ${dropsHtml}
@@ -491,7 +603,7 @@ function renderCampaigns() {
   const priorityGames = state.data.settings.priorityGames || [];
   const priorityNormSet = new Set(priorityGames.map((g) => normalizeName(g.name)));
   const priorityRankMap = new Map(priorityGames.map((g, idx) => [normalizeName(g.name), idx]));
-  const allCampaigns = provider.campaigns || [];
+  const allCampaigns = (provider.campaigns || []).filter((c) => !isCampaignFinished(c));
   const query = state.campaignSearch.trim().toLowerCase();
   const watchingCampaignId = provider.currentWatch?.campaignId || null;
   const watchingGameNorm = normalizeName(provider.currentWatch?.gameName || '');
@@ -500,12 +612,6 @@ function renderCampaigns() {
     if (state.campaignFilter === 'matching' && !priorityNormSet.has(normalizeName(c.gameName))) {
       return false;
     }
-    if (state.hideClaimedDrops) {
-      const drops = c.drops || [];
-      if (c.completed || (drops.length > 0 && drops.every((d) => d.isClaimed))) {
-        return false;
-      }
-    }
     if (query) {
       const hay = `${c.gameName} ${c.name}`.toLowerCase();
       if (!hay.includes(query)) return false;
@@ -513,17 +619,16 @@ function renderCampaigns() {
     return true;
   });
 
-  if (els.toggleClaimedBtn) {
-    els.toggleClaimedBtn.textContent = state.hideClaimedDrops ? 'Show Claimed' : 'Hide Claimed';
-    els.toggleClaimedBtn.classList.toggle('active-toggle', state.hideClaimedDrops);
-  }
-
-  // Sort: 1) currently watched campaign, 2) other campaigns for the currently watched game,
-  // 3) priority game list order, 4) campaigns with watch progress, 5) alphabetical.
+  // Sort: 1) currently watched campaign, 2) active before upcoming, 3) same game as watched,
+  // 4) priority game list order, 5) watch progress (active) or soonest start (upcoming), 6) alphabetical.
   filtered.sort((a, b) => {
     const aWatching = a.id === watchingCampaignId ? 0 : 1;
     const bWatching = b.id === watchingCampaignId ? 0 : 1;
     if (aWatching !== bWatching) return aWatching - bWatching;
+
+    const aUpcoming = a.isUpcoming ? 1 : 0;
+    const bUpcoming = b.isUpcoming ? 1 : 0;
+    if (aUpcoming !== bUpcoming) return aUpcoming - bUpcoming;
 
     if (watchingGameNorm) {
       const aSameGame = normalizeName(a.gameName) === watchingGameNorm ? 0 : 1;
@@ -539,20 +644,30 @@ function renderCampaigns() {
       : 9999;
     if (aRank !== bRank) return aRank - bRank;
 
-    const aProg = (a.drops || []).reduce((sum, d) => sum + (d.currentMinutes || 0), 0);
-    const bProg = (b.drops || []).reduce((sum, d) => sum + (d.currentMinutes || 0), 0);
-    if (aProg !== bProg) return bProg - aProg;
+    if (aUpcoming && bUpcoming) {
+      const aStart = a.startAt ? Date.parse(a.startAt) : Number.MAX_SAFE_INTEGER;
+      const bStart = b.startAt ? Date.parse(b.startAt) : Number.MAX_SAFE_INTEGER;
+      if (aStart !== bStart) return aStart - bStart;
+    } else {
+      const aProg = (a.drops || []).reduce((sum, d) => sum + (d.currentMinutes || 0), 0);
+      const bProg = (b.drops || []).reduce((sum, d) => sum + (d.currentMinutes || 0), 0);
+      if (aProg !== bProg) return bProg - aProg;
+    }
 
     return a.gameName.localeCompare(b.gameName) || a.name.localeCompare(b.name);
   });
 
-  els.campaignsSubtitle.textContent = `${filtered.length} shown · ${allCampaigns.length} active campaign(s) discovered`;
+  const activeTotal = allCampaigns.filter((c) => !c.isUpcoming).length;
+  const upcomingTotal = allCampaigns.filter((c) => c.isUpcoming).length;
+  els.campaignsSubtitle.textContent = upcomingTotal > 0
+    ? `${filtered.length} shown · ${activeTotal} active · ${upcomingTotal} upcoming`
+    : `${filtered.length} shown · ${activeTotal} active`;
 
   if (filtered.length === 0) {
     const hint =
       state.campaignFilter === 'matching' && allCampaigns.length > 0
-        ? 'None of your priority games currently have active drops. Switch to <strong>All Live</strong> to browse active Twitch drop games.'
-        : 'No matching active campaigns found.';
+        ? 'All active drops for your priority games are finished (check Claimed History on the right) or none are live yet. Switch to <strong>All Campaigns</strong> to browse.'
+        : 'No active or upcoming campaigns found.';
     els.campaignsList.innerHTML = `<div class="empty-state">${hint}</div>`;
     return;
   }
@@ -561,9 +676,11 @@ function renderCampaigns() {
     .map((c) => {
       const isWatching = c.id === watchingCampaignId;
       const inPriority = priorityNormSet.has(normalizeName(c.gameName));
-      const watchingBadge = isWatching
+      const statusBadge = isWatching
         ? '<span class="tag tag-green">Now Watching</span>'
-        : '';
+        : c.isUpcoming
+          ? '<span class="tag tag-upcoming">Upcoming</span>'
+          : '';
       const linkBadge =
         c.isAccountConnected === true
           ? '<span class="tag tag-green">Account Linked</span>'
@@ -577,9 +694,7 @@ function renderCampaigns() {
         ? '<span class="tag">In Priority List</span>'
         : `<button class="btn btn-xs btn-primary add-from-campaign-btn" data-game="${escapeHtml(c.gameName)}">+ Add to Priority</button>`;
 
-      const visibleDrops = state.hideClaimedDrops
-        ? (c.drops || []).filter((d) => !d.isClaimed)
-        : c.drops || [];
+      const visibleDrops = c.drops || [];
 
       const dropsSummary = visibleDrops.length
         ? `<div class="drop-rows">${visibleDrops
@@ -602,17 +717,29 @@ function renderCampaigns() {
             </div>`
             )
             .join('')}</div>`
-        : '<div class="muted">Active campaign — drops progress appears once watching begins.</div>';
+        : c.isUpcoming
+          ? '<div class="muted">Upcoming campaign — drops will unlock when this event starts.</div>'
+          : '<div class="muted">Active campaign — drops progress appears once watching begins.</div>';
+
+      const schedule = formatCampaignSchedule(c.startAt, c.endAt);
+      const scheduleHtml = schedule
+        ? `<div class="campaign-dates" title="${escapeHtml(schedule.tooltip)}">${escapeHtml(schedule.rangeText)}${
+            schedule.remainingText
+              ? ` <span class="${schedule.isUpcoming ? 'schedule-upcoming' : 'schedule-remaining'}">&middot; ${escapeHtml(schedule.remainingText)}</span>`
+              : ''
+          }</div>`
+        : '';
 
       return `
-        <div class="campaign-item ${isWatching ? 'is-active-watch' : ''}">
+        <div class="campaign-item ${isWatching ? 'is-active-watch' : ''} ${c.isUpcoming ? 'is-upcoming' : ''}">
           <div class="campaign-item-head">
             <div>
               <div class="campaign-game">${escapeHtml(c.gameName)}</div>
               <div class="campaign-name">${escapeHtml(c.name)}</div>
+              ${scheduleHtml}
             </div>
             <div class="btn-group">
-              ${watchingBadge}
+              ${statusBadge}
               ${linkBadge}
               ${actionBtn}
             </div>
@@ -701,17 +828,53 @@ function formatClaimedTime(isoStr) {
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
-function renderClaimedHistory() {
-  const claimed = state.data.settings.claimedHistory || [];
-  els.claimedCount.textContent = String(claimed.length);
+function formatRetentionLabel(hours) {
+  if (!hours || hours <= 0) return 'All saved history';
+  if (hours === 24) return 'Last 24 hours';
+  if (hours % 24 === 0) return `Last ${hours / 24} days`;
+  return `Last ${hours} hours`;
+}
 
-  if (claimed.length === 0) {
-    els.claimedList.innerHTML = '<div class="empty-state">No drops claimed yet.</div>';
+function renderClaimedHistory() {
+  const settings = state.data.settings || {};
+  const allClaimed = settings.claimedHistory || [];
+  const retentionHours =
+    settings.claimedHistoryRetentionHours !== undefined
+      ? Number(settings.claimedHistoryRetentionHours)
+      : 24;
+  const clearedAtMs = settings.claimedHistoryClearedAt
+    ? Date.parse(settings.claimedHistoryClearedAt)
+    : NaN;
+  const retentionCutoffMs =
+    retentionHours > 0 ? Date.now() - retentionHours * 60 * 60 * 1000 : 0;
+
+  const visibleClaimed = allClaimed.filter((c) => {
+    const ms = Date.parse(c?.claimedAt || '');
+    if (Number.isFinite(clearedAtMs) && (!Number.isFinite(ms) || ms <= clearedAtMs)) {
+      return false;
+    }
+    if (retentionCutoffMs > 0 && (!Number.isFinite(ms) || ms < retentionCutoffMs)) {
+      return false;
+    }
+    return true;
+  });
+
+  els.claimedCount.textContent = String(visibleClaimed.length);
+  if (els.claimedWindowLabel) {
+    els.claimedWindowLabel.textContent = formatRetentionLabel(retentionHours);
+  }
+
+  if (visibleClaimed.length === 0) {
+    const emptyMsg =
+      retentionHours > 0
+        ? `No drops claimed in the ${formatRetentionLabel(retentionHours).toLowerCase()}.`
+        : 'No drops claimed yet.';
+    els.claimedList.innerHTML = `<div class="empty-state">${escapeHtml(emptyMsg)}</div>`;
     return;
   }
 
-  els.claimedList.innerHTML = claimed
-    .slice(0, 20)
+  els.claimedList.innerHTML = visibleClaimed
+    .slice(0, 50)
     .map(
       (c) => `
       <div class="claimed-item">
@@ -793,6 +956,10 @@ function openSettingsModal() {
   els.setCheckInterval.value = s.checkIntervalSeconds || 180;
   els.setIdleInterval.value = s.idleCheckIntervalSeconds || 600;
   els.setQuality.value = s.preferredQuality || '160p30';
+  if (els.setClaimedRetentionHours) {
+    const ret = s.claimedHistoryRetentionHours !== undefined ? String(s.claimedHistoryRetentionHours) : '24';
+    els.setClaimedRetentionHours.value = ret;
+  }
   els.providersConfigPath.textContent = state.data.providersConfigPath || 'config/providers.json';
   renderUpdateUI();
   els.settingsModal.classList.remove('hidden');
@@ -1044,12 +1211,6 @@ function bindEvents() {
     renderCampaigns();
   });
 
-  els.toggleClaimedBtn.addEventListener('click', () => {
-    state.hideClaimedDrops = !state.hideClaimedDrops;
-    localStorage.setItem('dm.hideClaimedDrops', String(state.hideClaimedDrops));
-    renderCampaigns();
-  });
-
   els.campaignSearchInput.addEventListener('input', () => {
     state.campaignSearch = els.campaignSearchInput.value;
     renderCampaigns();
@@ -1102,6 +1263,9 @@ function bindEvents() {
         checkIntervalSeconds: Number(els.setCheckInterval.value),
         idleCheckIntervalSeconds: Number(els.setIdleInterval.value),
         preferredQuality: els.setQuality.value,
+        claimedHistoryRetentionHours: els.setClaimedRetentionHours
+          ? Number(els.setClaimedRetentionHours.value)
+          : 24,
       }),
     });
     closeSettingsModal();
@@ -1187,20 +1351,46 @@ function bindEvents() {
   });
 }
 
-async function init() {
-  bindEvents();
+let eventSource = null;
+let lastStateUpdateAt = 0;
+let sseReconnectTimer = null;
 
-  const initial = await api('/api/state');
-  state.data = initial;
-  state.logs = Array.isArray(initial.logs) ? initial.logs : [];
-  state.previewEnabled = Boolean(initial.settings?.showPreviewByDefault);
-  renderAll();
-  renderAllLogs();
+async function refreshStateFromApi() {
+  try {
+    const fresh = await api('/api/state');
+    state.data = fresh;
+    if (Array.isArray(fresh.logs) && fresh.logs.length > 0 && state.logs.length === 0) {
+      state.logs = fresh.logs;
+      renderAllLogs();
+    }
+    lastStateUpdateAt = Date.now();
+    renderAll();
+  } catch {
+    // ignore transient poll errors; next tick or SSE reconnect will recover
+  }
+}
+
+function connectEvents() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (eventSource) {
+    try {
+      eventSource.close();
+    } catch {
+      // ignore
+    }
+    eventSource = null;
+  }
 
   const es = new EventSource('/api/events');
+  eventSource = es;
+
   es.addEventListener('state', (ev) => {
     try {
       state.data = JSON.parse(ev.data);
+      lastStateUpdateAt = Date.now();
       renderAll();
     } catch {
       // ignore
@@ -1211,6 +1401,53 @@ async function init() {
       appendLog(JSON.parse(ev.data));
     } catch {
       // ignore
+    }
+  });
+  es.onerror = () => {
+    if (eventSource === es) {
+      try {
+        es.close();
+      } catch {
+        // ignore
+      }
+      eventSource = null;
+      if (!sseReconnectTimer) {
+        sseReconnectTimer = setTimeout(() => {
+          sseReconnectTimer = null;
+          refreshStateFromApi();
+          connectEvents();
+        }, 4000);
+      }
+    }
+  };
+}
+
+async function init() {
+  bindEvents();
+
+  const initial = await api('/api/state');
+  state.data = initial;
+  state.logs = Array.isArray(initial.logs) ? initial.logs : [];
+  state.previewEnabled = Boolean(initial.settings?.showPreviewByDefault);
+  lastStateUpdateAt = Date.now();
+  renderAll();
+  renderAllLogs();
+
+  connectEvents();
+
+  // Fallback watchdog: keep UI live even if browser throttles/drops SSE across sleep or restarts
+  setInterval(() => {
+    if (Date.now() - lastStateUpdateAt > 90_000) {
+      refreshStateFromApi();
+      if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+        connectEvents();
+      }
+    }
+  }, 30_000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - lastStateUpdateAt > 15_000) {
+      refreshStateFromApi();
     }
   });
 }

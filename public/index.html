@@ -88,20 +88,14 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>Active Drop Campaigns</h2>
-              <p class="muted" id="campaignsSubtitle">Sync to view live campaigns</p>
+              <h2>Drop Campaigns</h2>
+              <p class="muted" id="campaignsSubtitle">Sync to view active &amp; upcoming campaigns</p>
             </div>
             <div class="campaign-controls">
               <div class="segmented" id="campaignFilterGroup">
                 <button class="seg-btn active" data-filter="matching">My Games</button>
-                <button class="seg-btn" data-filter="all">All Live</button>
+                <button class="seg-btn" data-filter="all">All Campaigns</button>
               </div>
-              <button
-                type="button"
-                id="toggleClaimedBtn"
-                class="btn btn-xs btn-ghost"
-                title="Show or hide already-claimed drops and completed campaigns"
-              >Hide Claimed</button>
               <input
                 type="search"
                 id="campaignSearchInput"
@@ -153,7 +147,10 @@
         <!-- Claimed History -->
         <div class="card">
           <div class="card-header">
-            <h2>Recently Claimed Drops <span class="muted" id="claimedCount">0</span></h2>
+            <div>
+              <h2>Recently Claimed Drops <span class="muted" id="claimedCount">0</span></h2>
+              <p class="muted" id="claimedWindowLabel">Last 24 hours</p>
+            </div>
             <button id="clearClaimedBtn" class="btn btn-xs btn-ghost">Clear</button>
           </div>
           <div id="claimedList" class="claimed-list">
@@ -295,6 +292,17 @@
             <option value="160p30">160p (Lowest bandwidth — Recommended)</option>
             <option value="360p30">360p</option>
             <option value="480p30">480p</option>
+          </select>
+        </div>
+
+        <div class="field-row">
+          <label for="setClaimedRetentionHours">Claimed history window</label>
+          <select id="setClaimedRetentionHours" class="input input-sm">
+            <option value="24">Last 24 hours (1 day)</option>
+            <option value="72">Last 3 days</option>
+            <option value="168">Last 7 days</option>
+            <option value="720">Last 30 days</option>
+            <option value="0">All saved history</option>
           </select>
         </div>
 

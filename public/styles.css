@@ -270,6 +270,13 @@ body {
   word-break: break-word;
 }
 
+.meta-sub {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
 /* Drop progress bars */
 .drop-rows {
   display: flex;
@@ -418,6 +425,26 @@ body {
   font-size: 12px;
 }
 
+.campaign-dates {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+
+.schedule-remaining {
+  color: #c4b5fd;
+  font-weight: 600;
+}
+
+.schedule-upcoming {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.campaign-item.is-upcoming {
+  border-style: dashed;
+}
+
 .tag {
   display: inline-block;
   font-size: 11px;
@@ -428,6 +455,7 @@ body {
   color: #d8b4fe;
 }
 .tag-green { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+.tag-upcoming { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
 .tag-warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 .tag-link { text-decoration: none; cursor: pointer; }
 .tag-link:hover { filter: brightness(1.15); }

@@ -18,6 +18,8 @@ const DEFAULT_SETTINGS = {
   startMinimizedToTray: true,
   checkForUpdatesOnStart: true,
   preferredQuality: '160p30',
+  claimedHistoryRetentionHours: 24,
+  claimedHistoryClearedAt: null,
   priorityGames: [],
   claimedHistory: [],
 };
@@ -128,6 +130,12 @@ class Store extends EventEmitter {
     for (const key of allowedBoolean) {
       if (patch[key] !== undefined) {
         this.data[key] = Boolean(patch[key]);
+      }
+    }
+    if (patch.claimedHistoryRetentionHours !== undefined) {
+      const hours = Number(patch.claimedHistoryRetentionHours);
+      if (Number.isFinite(hours) && hours >= 0 && hours <= 720) {
+        this.data.claimedHistoryRetentionHours = Math.round(hours);
       }
     }
     if (typeof patch.preferredQuality === 'string' && patch.preferredQuality.trim()) {
@@ -343,7 +351,10 @@ class Store extends EventEmitter {
   }
 
   clearClaimedHistory() {
-    this.data.claimedHistory = [];
+    // Record a clear watermark instead of discarding canonical benefit IDs so
+    // TwitchProvider.seedClaimedHistory() still remembers completed long-running campaigns
+    // and Twitch's 20-item backlog doesn't re-populate already-cleared items.
+    this.data.claimedHistoryClearedAt = new Date().toISOString();
     this.save();
   }
 }

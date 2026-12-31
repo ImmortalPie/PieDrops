@@ -223,6 +223,7 @@ class Scheduler extends EventEmitter {
       const currentBefore = provider.getCurrentWatch();
       const lastInv = this.lastInventorySync.get(provider.id) || 0;
       const lastFull = this.lastFullCampaignSync.get(provider.id) || 0;
+      let fastPathUnhealthyReason = null;
 
       // FAST PATH: If already watching and neither inventory check nor full sync is due,
       // ONLY run the lightweight DOM health check (zero page reloads, zero disk cache writes!)
@@ -243,9 +244,10 @@ class Scheduler extends EventEmitter {
           nextDelaySec = healthIntervalSec;
           return;
         }
+        fastPathUnhealthyReason = health.reason || 'unavailable';
         this.logger.warn(
           provider.id,
-          `Current stream (${currentBefore.channelLogin}) is ${health.reason || 'unavailable'}. Re-syncing & switching...`
+          `Current stream (${currentBefore.channelLogin}) is ${fastPathUnhealthyReason}. Re-syncing & switching...`
         );
       }
 
@@ -317,10 +319,6 @@ class Scheduler extends EventEmitter {
         this.lastFullCampaignSync.set(provider.id, Date.now());
       }
 
-      if (Array.isArray(syncResult.recentClaimedBacklog) && syncResult.recentClaimedBacklog.length > 0) {
-        this.store.mergeClaimedBacklog(syncResult.recentClaimedBacklog);
-      }
-
       if (Array.isArray(syncResult.claimed) && syncResult.claimed.length > 0) {
         for (const claim of syncResult.claimed) {
           const recorded = this.store.recordClaimedDrop({
@@ -334,6 +332,10 @@ class Scheduler extends EventEmitter {
             );
           }
         }
+      }
+
+      if (Array.isArray(syncResult.recentClaimedBacklog) && syncResult.recentClaimedBacklog.length > 0) {
+        this.store.mergeClaimedBacklog(syncResult.recentClaimedBacklog);
       }
 
       // If paused mid-sync, stop cleanly
@@ -368,6 +370,7 @@ class Scheduler extends EventEmitter {
         this.campaignStallCounts.delete(key);
         this.campaignCooldownStreaks.delete(key);
       }
+      let currentStallCount = 0;
       if (stall.stalled) {
         this.logger.warn(
           provider.id,
@@ -375,9 +378,9 @@ class Scheduler extends EventEmitter {
         );
         this.addChannelCooldown(provider.id, stall.campaignId, stall.channelLogin);
         const stallKey = `${provider.id}:${stall.campaignId}`;
-        const stallCount = (this.campaignStallCounts.get(stallKey) || 0) + 1;
-        this.campaignStallCounts.set(stallKey, stallCount);
-        if (stallCount >= 3) {
+        currentStallCount = (this.campaignStallCounts.get(stallKey) || 0) + 1;
+        this.campaignStallCounts.set(stallKey, currentStallCount);
+        if (currentStallCount >= 3) {
           this.campaignStallCounts.delete(stallKey);
           const streak = (this.campaignCooldownStreaks.get(stallKey) || 0) + 1;
           this.campaignCooldownStreaks.set(stallKey, streak);
@@ -385,7 +388,7 @@ class Scheduler extends EventEmitter {
           this.addCampaignCooldown(provider.id, stall.campaignId, cooldownMinutes * 60 * 1000);
           this.logger.warn(
             provider.id,
-            `No drop progress on "${current?.campaignName || stall.campaignId}" across ${stallCount} streams — cooling down campaign for ${cooldownMinutes}m to try next priority.`
+            `No drop progress on "${current?.campaignName || stall.campaignId}" across ${currentStallCount} streams — cooling down campaign for ${cooldownMinutes}m to try next priority.`
           );
         }
       }
@@ -405,16 +408,24 @@ class Scheduler extends EventEmitter {
         // If we are already watching this exact highest-priority campaign, check stream health
         let unhealthyReason = null;
         if (current && current.campaignId === target.campaign.id && !stall.stalled) {
-          const health = await provider.checkWatchHealth(target.campaign);
-          if (health.healthy) {
-            watched = true;
-            break;
+          if (
+            fastPathUnhealthyReason &&
+            currentBefore &&
+            current.channelLogin === currentBefore.channelLogin
+          ) {
+            unhealthyReason = fastPathUnhealthyReason;
+          } else {
+            const health = await provider.checkWatchHealth(target.campaign);
+            if (health.healthy) {
+              watched = true;
+              break;
+            }
+            unhealthyReason = health.reason || 'unavailable';
+            this.logger.warn(
+              provider.id,
+              `Current stream (${current.channelLogin}) is ${unhealthyReason}. Switching channels...`
+            );
           }
-          unhealthyReason = health.reason || 'unavailable';
-          this.logger.warn(
-            provider.id,
-            `Current stream (${current.channelLogin}) is ${unhealthyReason}. Switching channels...`
-          );
           // Apply a short cooldown on unhealthy channels (except periodic 3h refresh) so we don't ping-pong
           if (unhealthyReason !== 'periodic 3h memory refresh') {
             this.addChannelCooldown(
@@ -434,11 +445,22 @@ class Scheduler extends EventEmitter {
           ])
         );
         let channel = await provider.findLiveChannel(target.campaign, excludeLogins);
+        const isSingleChannelFirstStall =
+          stall.stalled &&
+          stall.campaignId === target.campaign.id &&
+          currentStallCount === 1;
         const allowFallbackToExcluded =
-          !stall.stalled &&
+          (!stall.stalled || isSingleChannelFirstStall) &&
           !/switched (game|category)|offline|stream ended/i.test(unhealthyReason || '');
         if (!channel && excludeLogins.length > 0 && allowFallbackToExcluded) {
           channel = await provider.findLiveChannel(target.campaign, []);
+          if (channel && isSingleChannelFirstStall) {
+            this.progressTrackers.delete(provider.id);
+            this.logger.info(
+              provider.id,
+              `No alternative live stream for "${target.campaign.gameName}" — recycling browser tab and reloading ${channel.displayName || channel.login}.`
+            );
+          }
         }
 
         if (channel) {

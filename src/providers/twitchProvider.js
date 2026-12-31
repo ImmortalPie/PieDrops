@@ -423,8 +423,9 @@ class TwitchProvider extends BaseProvider {
 
         this.campaignMap = freshMap;
         this.campaigns = Array.from(freshMap.values())
-          .filter((c) => c.isActive)
+          .filter((c) => c.isActive || c.isUpcoming)
           .sort((a, b) => {
+            if (Boolean(a.isActive) !== Boolean(b.isActive)) return a.isActive ? -1 : 1;
             if (a.hasClaimable !== b.hasClaimable) return a.hasClaimable ? -1 : 1;
             return a.gameName.localeCompare(b.gameName);
           });
@@ -437,6 +438,8 @@ class TwitchProvider extends BaseProvider {
           if (matched) {
             this.currentWatch.drops = matched.drops;
             this.currentWatch.campaignName = matched.name;
+            this.currentWatch.campaignStartAt = matched.startAt || this.currentWatch.campaignStartAt || null;
+            this.currentWatch.campaignEndAt = matched.endAt || this.currentWatch.campaignEndAt || null;
             this.currentWatch.gameName = matched.gameName;
           }
         }
@@ -447,9 +450,13 @@ class TwitchProvider extends BaseProvider {
           20
         );
 
+        const activeCount = this.campaigns.filter((c) => c.isActive).length;
+        const upcomingCount = this.campaigns.filter((c) => c.isUpcoming).length;
         this.logger.info(
           'twitch',
-          `Synced ${this.campaigns.length} active Twitch drop campaign(s).`
+          upcomingCount > 0
+            ? `Synced ${activeCount} active and ${upcomingCount} upcoming Twitch drop campaign(s).`
+            : `Synced ${activeCount} active Twitch drop campaign(s).`
         );
         return { campaigns: this.campaigns, claimed, recentClaimedBacklog };
       } finally {
@@ -1015,6 +1022,8 @@ class TwitchProvider extends BaseProvider {
       channelUrl,
       campaignId: campaign.id,
       campaignName: campaign.name,
+      campaignStartAt: campaign.startAt || null,
+      campaignEndAt: campaign.endAt || null,
       gameName: campaign.gameName,
       gameSlug: campaign.gameSlug,
       drops: campaign.drops || [],
@@ -1184,29 +1193,55 @@ class TwitchProvider extends BaseProvider {
         };
       }
 
-      const now = Date.now();
+      let now = Date.now();
+      let currentTime = state.currentTime;
       const prevTime = this.currentWatch.lastVideoTime;
       const prevCheckAt = this.currentWatch.lastVideoCheckAt;
+      let playbackAdvanced = typeof prevTime !== 'number' || currentTime - prevTime >= 5;
+
       if (
         typeof prevTime === 'number' &&
         Number.isFinite(prevTime) &&
         typeof prevCheckAt === 'number' &&
         now - prevCheckAt >= 20_000 &&
-        state.currentTime - prevTime < 5
+        currentTime - prevTime < 5
       ) {
-        this.currentWatch.videoPlaying = false;
-        return { healthy: false, reason: 'video playback frozen/stalled' };
+        // Re-sample after 3s to distinguish real freezes from HLS/ad-break currentTime resets
+        await sleep(3000);
+        const recheck = await tab
+          .evaluate(`(() => {
+            const v = document.querySelector('video');
+            if (!v) return null;
+            return {
+              paused: v.paused,
+              ended: v.ended,
+              readyState: v.readyState,
+              currentTime: Number(v.currentTime || 0),
+            };
+          })()`)
+          .catch(() => null);
+
+        if (
+          !recheck ||
+          recheck.paused ||
+          recheck.ended ||
+          recheck.readyState < 2 ||
+          recheck.currentTime - currentTime < 1.5
+        ) {
+          this.currentWatch.videoPlaying = false;
+          return { healthy: false, reason: 'video playback frozen/stalled' };
+        }
+        currentTime = recheck.currentTime;
+        now = Date.now();
+        playbackAdvanced = true;
       }
 
-      if (
-        typeof prevTime !== 'number' ||
-        state.currentTime - prevTime >= 5
-      ) {
+      if (playbackAdvanced) {
         this.currentWatch.lastProgressAdvanceAt = new Date(now).toISOString();
       }
-      this.currentWatch.lastVideoTime = state.currentTime;
+      this.currentWatch.lastVideoTime = currentTime;
       this.currentWatch.lastVideoCheckAt = now;
-      this.currentWatch.videoTimeSeconds = Math.round(state.currentTime);
+      this.currentWatch.videoTimeSeconds = Math.round(currentTime);
       this.currentWatch.videoPlaying = true;
 
       // Check if streamer changed games away from our target campaign's game

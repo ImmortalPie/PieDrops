@@ -109,11 +109,16 @@ function normalizeCampaign(raw, { inProgress = false } = {}) {
   const now = Date.now();
   const startAt = raw.startAt || null;
   const endAt = raw.endAt || null;
-  const isWithinWindow =
-    (!startAt || Date.parse(startAt) <= now) &&
-    (!endAt || Date.parse(endAt) > now);
+  const startMs = startAt ? Date.parse(startAt) : NaN;
+  const endMs = endAt ? Date.parse(endAt) : NaN;
+  const hasStarted = !Number.isFinite(startMs) || startMs <= now;
+  const hasNotEnded = !Number.isFinite(endMs) || endMs > now;
 
-  const isActive = status === 'ACTIVE' && isWithinWindow;
+  const isActive = status === 'ACTIVE' && hasStarted && hasNotEnded;
+  const isUpcoming =
+    !isActive &&
+    hasNotEnded &&
+    (status === 'UPCOMING' || (status === 'ACTIVE' && Number.isFinite(startMs) && startMs > now));
   const isAccountConnected =
     raw.self?.isAccountConnected !== undefined ? Boolean(raw.self.isAccountConnected) : null;
 
@@ -126,6 +131,7 @@ function normalizeCampaign(raw, { inProgress = false } = {}) {
     gameBoxArt: raw.game?.boxArtURL || null,
     status,
     isActive,
+    isUpcoming,
     startAt,
     endAt,
     isAccountConnected,
@@ -214,6 +220,8 @@ function mergeCampaignLists(existingMap, incomingRawList, opts = {}) {
     existingMap.set(normalized.id, {
       ...prev,
       ...normalized,
+      startAt: normalized.startAt || prev.startAt || null,
+      endAt: normalized.endAt || prev.endAt || null,
       gameSlug,
       hasExactSlug,
       directoryUrl: normalized.directoryUrl || prev.directoryUrl,
@@ -257,6 +265,12 @@ function preserveCampaignDetails(freshMap, previousMap) {
     }
     if (!fresh.directoryUrl && prev.directoryUrl) {
       fresh.directoryUrl = prev.directoryUrl;
+    }
+    if (!fresh.startAt && prev.startAt) {
+      fresh.startAt = prev.startAt;
+    }
+    if (!fresh.endAt && prev.endAt) {
+      fresh.endAt = prev.endAt;
     }
 
     if (Array.isArray(fresh.drops) && Array.isArray(prev.drops) && prev.drops.length > 0) {

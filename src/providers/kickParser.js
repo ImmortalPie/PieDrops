@@ -126,10 +126,17 @@ function normalizeKickCampaign(raw, progressByRewardId = new Map()) {
   const startsAt = raw.starts_at || raw.start_at || null;
   const endsAt = raw.ends_at || raw.end_at || null;
   const now = Date.now();
-  const isWithinWindow =
-    (!startsAt || Date.parse(startsAt) <= now) &&
-    (!endsAt || Date.parse(endsAt) > now);
-  const isActive = status === 'ACTIVE' && isWithinWindow;
+  const startMs = startsAt ? Date.parse(startsAt) : NaN;
+  const endMs = endsAt ? Date.parse(endsAt) : NaN;
+  const hasStarted = !Number.isFinite(startMs) || startMs <= now;
+  const hasNotEnded = !Number.isFinite(endMs) || endMs > now;
+  const isActive = status === 'ACTIVE' && hasStarted && hasNotEnded;
+  const isUpcoming =
+    !isActive &&
+    hasNotEnded &&
+    (status === 'UPCOMING' ||
+      status === 'SCHEDULED' ||
+      (status === 'ACTIVE' && Number.isFinite(startMs) && startMs > now));
 
   const allowedChannels = Array.isArray(raw.channels)
     ? raw.channels
@@ -158,6 +165,7 @@ function normalizeKickCampaign(raw, progressByRewardId = new Map()) {
     gameBoxArt: resolveKickImageUrl(raw.category?.image_url),
     status,
     isActive,
+    isUpcoming,
     startAt: startsAt,
     endAt: endsAt,
     isAccountConnected:

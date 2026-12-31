@@ -537,3 +537,252 @@ test('Scheduler parks unsigned-in providers instead of polling every 90s, but re
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('preserveCampaignDetails preserves campaign startAt and endAt when fresh discovery omits them', () => {
+  const prevMap = new Map([
+    [
+      'camp-dates',
+      {
+        id: 'camp-dates',
+        startAt: '2026-12-30T15:00:00Z',
+        endAt: '2026-12-31T14:59:59Z',
+        drops: [],
+      },
+    ],
+  ]);
+
+  const freshMap = new Map([
+    [
+      'camp-dates',
+      {
+        id: 'camp-dates',
+        startAt: null,
+        endAt: null,
+        drops: [],
+      },
+    ],
+  ]);
+
+  preserveCampaignDetails(freshMap, prevMap);
+  assert.equal(freshMap.get('camp-dates').startAt, '2026-12-30T15:00:00Z');
+  assert.equal(freshMap.get('camp-dates').endAt, '2026-12-31T14:59:59Z');
+});
+
+test('Scheduler logs auto-claimed drops even when recentClaimedBacklog has the same canonical benefit ID', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drops-miner-claim-log-'));
+  try {
+    const store = new Store(path.join(tmpDir, 'settings.json'));
+    const logger = new Logger();
+    const logged = [];
+    logger.on('log', (entry) => logged.push(entry));
+
+    const fakeProvider = new (require('events').EventEmitter)();
+    fakeProvider.id = 'twitch';
+    fakeProvider.displayName = 'Twitch';
+    fakeProvider.enabled = true;
+    fakeProvider.comingSoon = false;
+    fakeProvider.status = 'idle';
+    fakeProvider.loggedIn = true;
+    fakeProvider.campaigns = [];
+    fakeProvider.getCurrentWatch = () => null;
+    fakeProvider.isBrowserVisible = () => false;
+    fakeProvider.checkLoginStatus = async () => ({ loggedIn: true, username: 'Tester' });
+    fakeProvider.syncCampaignsAndClaim = async () => ({
+      campaigns: [],
+      claimed: [
+        {
+          id: 'twitch-benefit-xyz',
+          dropName: 'Common Drop',
+          gameName: 'Escape from Tarkov',
+          campaignName: 'Winter Drops 26/27 day 4',
+        },
+      ],
+      recentClaimedBacklog: [
+        {
+          id: 'twitch-benefit-xyz',
+          provider: 'twitch',
+          dropName: 'Common Drop',
+          gameName: 'Escape from Tarkov',
+          campaignName: 'Winter Drops 26/27 day 4',
+          claimedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    fakeProvider.selectCandidateTargets = () => [];
+    fakeProvider.stopWatching = async () => {};
+    fakeProvider.getStateSnapshot = () => ({ id: 'twitch', status: 'idle' });
+    fakeProvider.shutdown = async () => {};
+
+    const scheduler = new Scheduler({
+      providers: new Map([['twitch', fakeProvider]]),
+      store,
+      logger,
+    });
+    scheduler.running = true;
+
+    await scheduler._runCycle(fakeProvider);
+
+    const claimLog = logged.find(
+      (e) => e.level === 'success' && e.message.includes('Claimed drop: "Common Drop"')
+    );
+    assert.ok(claimLog, 'expected Claimed drop success log entry');
+    assert.equal(store.getSnapshot().claimedHistory.length, 1);
+
+    await scheduler.shutdown();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Scheduler reloads single live channel on first progress stall instead of going idle for 30m', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drops-miner-single-stall-'));
+  try {
+    const store = new Store(path.join(tmpDir, 'settings.json'));
+    const logger = new Logger();
+
+    const campaign = {
+      id: 'camp-single',
+      name: 'Official Drops',
+      gameName: 'Escape from Tarkov',
+      startAt: '2026-12-30T15:00:00Z',
+      endAt: '2026-12-31T14:59:59Z',
+      isActive: true,
+      completed: false,
+      drops: [
+        {
+          id: 'd1',
+          name: 'Drop 2',
+          isTimeBased: true,
+          requiredMinutes: 120,
+          currentMinutes: 98,
+          isClaimed: false,
+          canClaim: false,
+        },
+      ],
+    };
+
+    let watchCalls = 0;
+    const fakeProvider = new (require('events').EventEmitter)();
+    fakeProvider.id = 'twitch';
+    fakeProvider.displayName = 'Twitch';
+    fakeProvider.enabled = true;
+    fakeProvider.comingSoon = false;
+    fakeProvider.status = 'watching';
+    fakeProvider.loggedIn = true;
+    fakeProvider.campaigns = [campaign];
+    fakeProvider.currentWatch = {
+      campaignId: 'camp-single',
+      campaignName: 'Official Drops',
+      gameName: 'Escape from Tarkov',
+      channelLogin: 'huntpremier',
+    };
+    fakeProvider.getCurrentWatch = () => structuredClone(fakeProvider.currentWatch);
+    fakeProvider.isBrowserVisible = () => false;
+    fakeProvider.checkLoginStatus = async () => ({ loggedIn: true, username: 'Tester' });
+    fakeProvider.syncCampaignsAndClaim = async () => ({ campaigns: [campaign], claimed: [] });
+    fakeProvider.selectCandidateTargets = () => [{ campaign }];
+    fakeProvider.findLiveChannel = async (_camp, exclude) =>
+      exclude.includes('huntpremier') ? null : { login: 'huntpremier', displayName: 'HuntPremier' };
+    fakeProvider.watchChannel = async () => {
+      watchCalls += 1;
+    };
+    fakeProvider.stopWatching = async () => {
+      fakeProvider.currentWatch = null;
+    };
+    fakeProvider.getStateSnapshot = () => ({ id: 'twitch', status: fakeProvider.status });
+    fakeProvider.shutdown = async () => {};
+
+    const scheduler = new Scheduler({
+      providers: new Map([['twitch', fakeProvider]]),
+      store,
+      logger,
+    });
+    scheduler.running = true;
+    // Simulate 11 minutes of 0 progress on huntpremier
+    scheduler.progressTrackers.set('twitch', {
+      campaignId: 'camp-single',
+      channelLogin: 'huntpremier',
+      totalMinutes: 98,
+      lastAdvanceAt: Date.now() - 11 * 60 * 1000,
+    });
+    scheduler.forceFullSync.add('twitch');
+
+    await scheduler._runCycle(fakeProvider);
+
+    assert.equal(watchCalls, 1, 'should recycle and reload the sole live channel on first stall');
+
+    await scheduler.shutdown();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Parsers flag upcoming Twitch and Kick campaigns as isUpcoming without selecting them to watch', () => {
+  const { normalizeCampaign } = require('../src/providers/twitchParser');
+  const futureStart = new Date(Date.now() + 2 * 3_600_000).toISOString();
+  const futureEnd = new Date(Date.now() + 26 * 3_600_000).toISOString();
+
+  const twitchUpcoming = normalizeCampaign({
+    id: 'tw-up-1',
+    name: 'Day 5 Drops',
+    status: 'UPCOMING',
+    startAt: futureStart,
+    endAt: futureEnd,
+    game: { displayName: 'Escape from Tarkov', slug: 'escape-from-tarkov' },
+    timeBasedDrops: [{ id: 'd1', name: 'Drop 1', requiredMinutesWatched: 60 }],
+  });
+  assert.equal(twitchUpcoming.isActive, false);
+  assert.equal(twitchUpcoming.isUpcoming, true);
+
+  const twitchTargets = selectPriorityTargets([twitchUpcoming], [
+    { id: 'g1', name: 'Escape from Tarkov', enabled: true, providers: { twitch: true, kick: true } },
+  ]);
+  assert.equal(twitchTargets.length, 0);
+
+  const kickParsed = parseKickCampaignsPayload({
+    data: [
+      {
+        id: 'kc-up-1',
+        name: 'Rust Upcoming Kick',
+        status: 'upcoming',
+        starts_at: futureStart,
+        ends_at: futureEnd,
+        category: { id: 13, name: 'Rust', slug: 'rust' },
+        rewards: [{ id: 'r1', name: 'Skin', required_units: 60 }],
+      },
+    ],
+  });
+  assert.equal(kickParsed[0].isActive, false);
+  assert.equal(kickParsed[0].isUpcoming, true);
+
+  const kickTargets = selectKickPriorityTargets(kickParsed, [
+    { id: 'g1', name: 'Rust', enabled: true, providers: { twitch: true, kick: true } },
+  ]);
+  assert.equal(kickTargets.length, 0);
+});
+
+test('Store defaults claimedHistoryRetentionHours to 24 and clearClaimedHistory sets watermark without wiping benefit IDs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drops-miner-ret-'));
+  try {
+    const store = new Store(path.join(tmpDir, 'settings.json'));
+    assert.equal(store.getSnapshot().claimedHistoryRetentionHours, 24);
+    assert.equal(store.getSnapshot().claimedHistoryClearedAt, null);
+
+    store.recordClaimedDrop({
+      id: 'twitch-ben-keep-1',
+      provider: 'twitch',
+      gameName: 'Rust',
+      dropName: 'AK Skin',
+    });
+
+    store.updateSettings({ claimedHistoryRetentionHours: 72 });
+    assert.equal(store.getSnapshot().claimedHistoryRetentionHours, 72);
+
+    store.clearClaimedHistory();
+    const snap = store.getSnapshot();
+    assert.ok(snap.claimedHistoryClearedAt, 'clear watermark should be recorded');
+    assert.equal(snap.claimedHistory.length, 1, 'canonical benefit ID stays preserved for seedClaimedHistory');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
