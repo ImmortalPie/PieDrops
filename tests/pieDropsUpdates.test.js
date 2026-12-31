@@ -84,7 +84,7 @@ test('UpdateChecker handles 404, release assets, and network errors gracefully',
     assert.equal(res404.message, 'No releases published yet.');
     assert.equal(res404.error, null);
 
-    // Newer release with PieDrops-Portable.zip asset
+    // Newer release without installer asset falls back to release page URL
     const checkerNew = new UpdateChecker({
       packageJsonPath: pkgPath,
       fetchImpl: async () => ({
@@ -94,21 +94,17 @@ test('UpdateChecker handles 404, release assets, and network errors gracefully',
           tag_name: 'v1.2.0',
           html_url: 'https://github.com/ImmortalPie/PieDrops/releases/tag/v1.2.0',
           body: 'New features',
-          assets: [
-            {
-              name: 'PieDrops-Portable.zip',
-              browser_download_url: 'https://github.com/ImmortalPie/PieDrops/releases/download/v1.2.0/PieDrops-Portable.zip',
-            },
-          ],
+          assets: [],
         }),
       }),
     });
     const resNew = await checkerNew.checkForUpdates({ force: true });
     assert.equal(resNew.updateAvailable, true);
     assert.equal(resNew.latestVersion, '1.2.0');
+    assert.equal(resNew.setupDownloadUrl, null);
     assert.equal(
       resNew.downloadUrl,
-      'https://github.com/ImmortalPie/PieDrops/releases/download/v1.2.0/PieDrops-Portable.zip'
+      'https://github.com/ImmortalPie/PieDrops/releases/tag/v1.2.0'
     );
 
     // Offline / network error
@@ -165,11 +161,6 @@ test('UpdateChecker prefers PieDrops-Setup.exe and downloads/launches silent ins
               body: 'Auto-update test',
               assets: [
                 {
-                  name: 'PieDrops-Portable.zip',
-                  browser_download_url:
-                    'https://github.com/ImmortalPie/PieDrops/releases/download/v1.0.8/PieDrops-Portable.zip',
-                },
-                {
                   name: 'PieDrops-Setup.exe',
                   browser_download_url:
                     'https://github.com/ImmortalPie/PieDrops/releases/download/v1.0.8/PieDrops-Setup.exe',
@@ -200,7 +191,6 @@ test('UpdateChecker prefers PieDrops-Setup.exe and downloads/launches silent ins
     assert.equal(check.canAutoUpdate, true);
     assert.match(check.downloadUrl, /PieDrops-Setup\.exe$/);
     assert.match(check.setupDownloadUrl, /PieDrops-Setup\.exe$/);
-    assert.match(check.portableDownloadUrl, /PieDrops-Portable\.zip$/);
 
     const installed = await checker.installUpdate({ port: 47821 });
     assert.equal(installed.ok, true);

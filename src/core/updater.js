@@ -131,7 +131,6 @@ class UpdateChecker {
           releaseUrl: null,
           downloadUrl: null,
           setupDownloadUrl: null,
-          portableDownloadUrl: null,
           releaseNotes: '',
           checkedAt: null,
           message: null,
@@ -232,13 +231,9 @@ class UpdateChecker {
       const setupAsset = assets.find((a) =>
         /PieDrops-Setup\.exe$/i.test(String(a?.name || ''))
       );
-      const zipAsset = assets.find((a) =>
-        /PieDrops-Portable\.zip$/i.test(String(a?.name || ''))
-      );
       const releaseUrl = payload.html_url || `https://github.com/${this.repo}/releases`;
       const setupDownloadUrl = setupAsset?.browser_download_url || null;
-      const portableDownloadUrl = zipAsset?.browser_download_url || null;
-      const downloadUrl = setupDownloadUrl || portableDownloadUrl || releaseUrl;
+      const downloadUrl = setupDownloadUrl || releaseUrl;
 
       const result = {
         currentVersion: this.currentVersion,
@@ -247,7 +242,6 @@ class UpdateChecker {
         releaseUrl,
         downloadUrl,
         setupDownloadUrl,
-        portableDownloadUrl,
         releaseNotes: String(payload.body || '').trim(),
         checkedAt,
         message: updateAvailable

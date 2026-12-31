@@ -301,9 +301,9 @@ namespace PieDropsInstaller {
 
       try {
         string zipPath = Path.Combine(tempDir, "payload.zip");
-        using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("PieDrops-Portable.zip")) {
+        using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")) {
           if (res == null) {
-            throw new InvalidOperationException("Embedded PieDrops-Portable.zip resource is missing.");
+            throw new InvalidOperationException("Embedded payload.zip resource is missing.");
           }
           using (var fs = File.Create(zipPath)) {
             res.CopyTo(fs);

@@ -68,7 +68,7 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: signed-launcher
 
-      - name: Package PieDrops-Portable.zip and unsigned PieDrops-Setup.exe with signed launcher
+      - name: Package unsigned PieDrops-Setup.exe with signed launcher
         if: steps.signpath-check.outputs.enabled == 'true'
         shell: pwsh
         run: |
@@ -114,7 +114,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $files = @('PieDrops-Portable.zip', 'PieDrops-Setup.exe')
+          $files = @('PieDrops-Setup.exe')
           $lines = foreach ($f in $files) {
             $p = Join-Path .\dist $f
             $hash = (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -128,7 +128,6 @@ jobs:
         with:
           name: piedrops-release-artifacts
           path: |
-            dist/PieDrops-Portable.zip
             dist/PieDrops-Setup.exe
             dist/SHA256SUMS.txt
 
@@ -141,9 +140,9 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag .\dist\PieDrops-Portable.zip .\dist\PieDrops-Setup.exe .\dist\SHA256SUMS.txt --clobber
+            gh release upload $tag .\dist\PieDrops-Setup.exe .\dist\SHA256SUMS.txt --clobber
           } else {
-            gh release create $tag .\dist\PieDrops-Portable.zip .\dist\PieDrops-Setup.exe .\dist\SHA256SUMS.txt `
+            gh release create $tag .\dist\PieDrops-Setup.exe .\dist\SHA256SUMS.txt `
               --title "PieDrops $tag" `
               --generate-notes
           }

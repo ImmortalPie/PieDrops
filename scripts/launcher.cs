@@ -18,7 +18,7 @@ namespace PieDropsLauncher {
       string entryScript = Path.Combine(rootDir, "src", "index.js");
       if (!File.Exists(entryScript)) {
         MessageBox.Show(
-          "Could not find src\\index.js next to PieDrops.exe.\nMake sure you extracted the entire folder.",
+          "Could not find src\\index.js next to PieDrops.exe.\nPlease reinstall PieDrops using PieDrops-Setup.exe.",
           "PieDrops",
           MessageBoxButtons.OK,
           MessageBoxIcon.Error

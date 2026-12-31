@@ -1,6 +1,6 @@
 param(
   [string]$SourceDir = (Split-Path -Parent $PSScriptRoot),
-  [string]$OutputZip = "",
+  [string]$OutputDir = "",
   [string]$NodeExe = "",
   [switch]$OnlyLauncher,
   [string]$SignedLauncherExe = ""
@@ -8,8 +8,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if (-not $OutputZip) {
-  $OutputZip = Join-Path $SourceDir "dist\PieDrops-Portable.zip"
+if (-not $OutputDir) {
+  $OutputDir = Join-Path $SourceDir "dist"
 }
 
 if (-not $NodeExe) {
@@ -25,7 +25,7 @@ if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
   throw "Could not locate node.exe. Pass -NodeExe <path>."
 }
 
-$distDir = Split-Path -Parent $OutputZip
+$distDir = $OutputDir
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 $stagingRoot = Join-Path $env:TEMP ("piedrops-pkg-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -134,46 +134,48 @@ using System.Reflection;
     }
   }
 
-  if (Test-Path $OutputZip) {
-    Remove-Item $OutputZip -Force
-  }
-  Compress-Archive -Path $staging -DestinationPath $OutputZip -CompressionLevel Optimal -Force
-  $zipInfo = Get-Item $OutputZip
-  Write-Host ("Packaged: {0} ({1:N2} MB)" -f $zipInfo.FullName, ($zipInfo.Length / 1MB))
+  # Package staging folder into a temporary payload archive to embed in PieDrops-Setup.exe
+  $payloadZip = Join-Path $stagingRoot "payload.zip"
+  Compress-Archive -Path $staging -DestinationPath $payloadZip -CompressionLevel Optimal -Force
 
-  # Remove standalone stub from dist/ if present; dist/ should ship PieDrops-Portable.zip + PieDrops-Setup.exe
+  # Remove standalone stub from dist/ if present; dist/ should ship PieDrops-Setup.exe
   $staleStub = Join-Path $distDir "PieDrops.exe"
   if (Test-Path $staleStub) {
     Remove-Item $staleStub -Force -ErrorAction SilentlyContinue
   }
 
-  # Compile self-contained PieDrops-Setup.exe installer embedding PieDrops-Portable.zip
+  # Compile self-contained PieDrops-Setup.exe installer embedding payload.zip
   $installerCs = Join-Path $SourceDir "scripts\installer.cs"
   $setupExe = Join-Path $distDir "PieDrops-Setup.exe"
-  if ($csc -and (Test-Path $installerCs)) {
-    $setupArgs = @(
-      "/nologo",
-      "/target:winexe",
-      "/optimize+",
-      "/reference:System.Windows.Forms.dll",
-      "/reference:System.Drawing.dll",
-      "/reference:System.IO.Compression.dll",
-      "/reference:System.IO.Compression.FileSystem.dll",
-      "/resource:$OutputZip,PieDrops-Portable.zip",
-      "/out:$setupExe"
-    )
-    if (Test-Path $iconFile) {
-      $setupArgs += "/win32icon:$iconFile"
-    }
-    $setupArgs += $installerCs
-    $setupArgs += $setupAsmInfo
-    & $csc @setupArgs
-    if ($LASTEXITCODE -ne 0) {
-      throw "csc.exe failed to compile PieDrops-Setup.exe"
-    }
-    $setupInfo = Get-Item $setupExe
-    Write-Host ("Packaged: {0} ({1:N2} MB)" -f $setupInfo.FullName, ($setupInfo.Length / 1MB))
+  if (-not $csc) {
+    throw "csc.exe not found; cannot build PieDrops-Setup.exe"
   }
+  if (-not (Test-Path $installerCs)) {
+    throw "Missing installer source: $installerCs"
+  }
+
+  $setupArgs = @(
+    "/nologo",
+    "/target:winexe",
+    "/optimize+",
+    "/reference:System.Windows.Forms.dll",
+    "/reference:System.Drawing.dll",
+    "/reference:System.IO.Compression.dll",
+    "/reference:System.IO.Compression.FileSystem.dll",
+    "/resource:$payloadZip,payload.zip",
+    "/out:$setupExe"
+  )
+  if (Test-Path $iconFile) {
+    $setupArgs += "/win32icon:$iconFile"
+  }
+  $setupArgs += $installerCs
+  $setupArgs += $setupAsmInfo
+  & $csc @setupArgs
+  if ($LASTEXITCODE -ne 0) {
+    throw "csc.exe failed to compile PieDrops-Setup.exe"
+  }
+  $setupInfo = Get-Item $setupExe
+  Write-Host ("Packaged: {0} ({1:N2} MB)" -f $setupInfo.FullName, ($setupInfo.Length / 1MB))
 } finally {
   if (Test-Path $stagingRoot) {
     Remove-Item $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
